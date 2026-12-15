@@ -7,13 +7,14 @@ walks by, each carrying a face-ID vector. A stream that records to the instance'
 media cache names its recording in each event (`media_id`), and the face's thumbnail
 is read from it at the selected frame's timestamp.
 
-    # 192.168.1.20 is the camera and 192.168.1.50 this machine's LAN address (hostname -I): placeholders
+    # on one machine RECEIVER_IP is the eyepop Docker network's gateway (README, on-premise mode);
+    # the camera url is a placeholder
     eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \\
-      --media-cache-seconds 3600 --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
+      --media-cache-seconds 3600 --output "webhook=http://$RECEIVER_IP:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH"
 
 Started by server.py on WEBHOOK_PORT when WEBHOOK_TOKEN is set. It listens on every
-interface, since the instance's container reaches it by the machine's LAN address,
-and refuses any request without the token.
+interface, since the instance's container reaches it by the Docker network's gateway (or
+from another host by the machine's LAN address), and refuses any request without the token.
 
 A delivery is answered as soon as it is queued: reading a thumbnail can wait seconds
 for the media cache to hold the frame, longer than the instance waits for an answer

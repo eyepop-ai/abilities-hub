@@ -192,17 +192,18 @@ connection to EyePop.
    python3 server.py
    ```
 
-   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it by the machine's address, and refuses a request without the token. The instance reaches it by this machine's LAN address. `hostname -I` lists the machine's addresses; the LAN one is usually first, e.g. `192.168.x.x` or `10.x.x.x` (others are VPNs such as Tailscale's `100.x.x.x`, and Docker's `172.17.0.1` and up). Keep it in a variable, and check that the receiver answers on it; a 401 means it runs and wants the token:
+   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it from outside, and refuses a request without the token. These steps assume the instance and `server.py` run on the same machine. The instance runs in a container on Docker's `eyepop` network, where `localhost` is the container itself, so it reaches this machine at that network's gateway. Keep it in a variable, and check that the receiver answers on it; a 401 means it runs and wants the token:
 
    ```bash
-   hostname -I
-   RECEIVER_IP=192.168.1.50   # placeholder: this machine's LAN address from hostname -I
+   RECEIVER_IP=$(docker network inspect eyepop --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://$RECEIVER_IP:9099/eyepop   # 401
    ```
 
+   On separate hosts, set `RECEIVER_IP` to the LAN address of the machine running `server.py` instead (`hostname -I` lists its addresses, the LAN one usually first), and set `INSTANCE_URL` in `.env` to the instance's address, which is `http://127.0.0.1:8080` on one machine.
+
    A firewall on the machine must let the instance's container reach port 9099.
 
-3. Start a stream per camera, named for where it is, with an output to the receiver at `$RECEIVER_IP` from step 2, not `127.0.0.1`, which is the container itself. The camera's url is a placeholder too: use your camera's RTSP url. The token is read from an environment variable, so it never lands in your shell history:
+3. Start a stream per camera, named for where it is, with an output to the receiver at `$RECEIVER_IP` from step 2. The camera's url is a placeholder: use your camera's RTSP url. The token is read from an environment variable, so it never lands in your shell history:
 
    ```bash
    export FF_WEBHOOK_AUTH="Bearer $(sed -n 's/^WEBHOOK_TOKEN=//p' .env)"
