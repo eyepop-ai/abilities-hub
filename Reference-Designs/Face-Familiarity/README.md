@@ -209,7 +209,7 @@ connection to EyePop.
      --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
    ```
 
-   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A selection's frame is read back seconds after it happened, so an hour of recording is plenty.
+   `eyepop instance stream list` shows how its deliveries go. The terminal running `server.py` logs what arrives, with the time and the stream: each sighting, each change of the stream's status, with the cause when it fails (`STREAM FAILED, stream error: …`), an event it could not handle, and a delivery it refused, such as one with a wrong token. The UI's Streams list shows each stream's last status. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A selection's frame is read back seconds after it happened, so an hour of recording is plenty.
 
 Delivery is at least once and retried, so the receiver skips an event it has handled
 (`event_id`) and accepts batched outputs. It answers a delivery as soon as it has queued
