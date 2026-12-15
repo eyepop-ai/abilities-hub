@@ -35,7 +35,8 @@ README.md is the design. Notes on keeping it right:
 - `/watch` (`static/watch.html`) runs the Node SDK bundle in `static/eyepop.min.js`, copied
   from the published `@eyepop.ai/eyepop` package's `dist/` (4.7.2). Cloud mode takes a token
   from `/api/eyepop-token`; instance mode is local mode with `isPipelineMode: false`.
-- `/watch` also plays a video file and streams it as it plays (`captureStream`), in real time.
+- `/watch` also plays a video file and streams it as it plays (`captureStream`), in real time,
+  without the live boxes: they arrive about 1.25 s after their frame and trailed the people.
   Its track has `contentHint = 'detail'`: without it, WebRTC lowered the resolution mid-stream,
   the recording's frames got smaller than the predictions' boxes, and 5 of 17 thumbnails
   failed with `invalid_bbox`; with it, 20 of 20 had one.

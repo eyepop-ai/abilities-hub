@@ -149,7 +149,8 @@ again unrecorded, says so, and sightings come without a picture.
 
 Open <http://localhost:8090/watch> and **Start webcam**, or **Play a video…** to pick an
 MP4 (any video the browser plays). The page streams the webcam, or the video as it plays,
-in real time like a camera, to EyePop over WebRTC, draws each person and face live, and posts every selected
+in real time like a camera, to EyePop over WebRTC, draws each person and face live on the
+webcam (a video just plays: boxes arrive a second after their frame), and posts every selected
 prediction to `server.py`, which matches it like any other. The webcam is recorded as a
 camera is, and the page reads each face's frame from the recording, so the sighting has
 a picture; where EyePop refuses to record, the page runs the webcam again unrecorded and

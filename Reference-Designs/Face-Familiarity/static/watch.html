@@ -94,7 +94,9 @@ async function start(file) {
       try {
         for await (const prediction of results) {
           if (prediction.selected) onSelected(prediction).catch(e => console.warn('selected', e));
-          else draw(prediction);
+          // A prediction arrives a second or so after its frame was shown: live boxes would trail
+          // a file's people, so a file just plays, and only the webcam gets them.
+          else if (!file) draw(prediction);
         }
         break;
       } catch (e) {
