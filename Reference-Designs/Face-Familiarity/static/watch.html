@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Face Familiarity: watch</title>
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{font:13px system-ui,sans-serif;background:#111;color:#ddd;height:100vh;display:grid;grid-template:auto 1fr/1fr 320px}
+  header{grid-column:1/-1;display:flex;gap:10px;align-items:center;padding:10px 16px;background:#1a1a1a;border-bottom:1px solid #2a2a2a}
+  header h1{font-size:16px} header a{color:#888} #status{margin-left:auto;color:#888}
+  button{font:inherit;color:#ddd;background:#222;border:1px solid #3a3a3a;border-radius:6px;padding:6px 10px;cursor:pointer}
+  button:hover{background:#2c2c2c} button:disabled{opacity:.4;cursor:default}
+  main{position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#000}
+  video,canvas{position:absolute;max-width:100%;max-height:100%}
+  section{overflow-y:auto;padding:12px;border-left:1px solid #222}
+  h2{font-size:12px;color:#888;font-weight:500;margin:4px 0 8px;text-transform:uppercase}
+  .sighting{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #1e1e1e}
+  .sighting img,.sighting .noimg{width:40px;height:40px;border-radius:4px;object-fit:cover;background:#1a1a1a;flex-shrink:0}
+  .sighting b.unknown{color:#f59e0b} .sighting small{color:#777;display:block}
+  .empty{color:#555;padding:20px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Watch</h1>
+  <a href="/">Library</a>
+  <span id="status">Loading…</span>
+  <button id="start" onclick="start()" disabled>Start webcam</button>
+  <button id="stop" onclick="stop()" disabled>Stop</button>
+</header>
+<main>
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+</main>
+<section>
+  <h2>Selected here</h2>
+  <div id="sightings"><div class="empty">One line per person, once they leave the view.</div></div>
+</section>
+
+<script src="/eyepop.min.js"></script>
+<script>
+// The same page for both modes: /api/watch says whether the webcam goes to EyePop's
+// cloud (a short-lived token from /api/eyepop-token) or to the on-premise instance on
+// this machine (no credentials). EyePop tracks each person and selects their best face
+// frame (temporal context); this page draws the live predictions and posts each
+// selected one to server.py, which matches it against the library.
+const $ = id => document.getElementById(id);
+let config, stream, endpoint, results;
+
+async function connect() {
+  const common = { eyepopUrl: config.eyepopUrl, pop: config.pop };
+  const options = config.mode === 'instance'
+    ? { ...common, isLocalMode: true, isPipelineMode: false, auth: { isLocal: true } }
+    : { ...common, accessToken: (await (await fetch('/api/eyepop-token')).json()).access_token };
+  return await EyePopSdk.EyePop.workerEndpoint(options).connect();
+}
+
+async function start() {
+  $('start').disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    $('video').srcObject = stream;
+    $('status').textContent = `Connecting to ${config.mode === 'instance' ? 'the instance' : "EyePop's cloud"}…`;
+    endpoint = await connect();
+    // Recording the webcam lets each selection's face be read back by its timestamp,
+    // long after the live frame has passed.
+    results = await endpoint.process({ source: { mediaStream: stream }, mediaCacheSeconds: config.mediaCacheSeconds ?? undefined });
+    $('status').textContent = 'Watching';
+    $('stop').disabled = false;
+    for await (const prediction of results) {
+      if (prediction.selected) onSelected(prediction).catch(e => console.warn('selected', e));
+      else draw(prediction);
+    }
+    $('status').textContent = 'Stopped';
+  } catch (e) {
+    $('status').textContent = `Failed: ${e.message || e}`;
+  } finally {
+    await stop();
+  }
+}
+
+async function stop() {
+  stream?.getTracks().forEach(t => t.stop());
+  try { results?.cancel(); } catch (e) {}
+  try { await endpoint?.disconnect(); } catch (e) {}
+  stream = results = endpoint = null;
+  draw(null);
+  $('start').disabled = false;
+  $('stop').disabled = true;
+}
+
+// A selected prediction's face, cut from the webcam's recording and padded as the
+// library's thumbnails are. Without a recording there is no picture.
+async function thumbnail(prediction) {
+  const face = (prediction.objects || []).flatMap(person => person.objects || [])[0];
+  if (!face || !results?.mediaId) return null;
+  const box = { x: Math.max(0, face.x - face.width / 4), y: Math.max(0, face.y - face.height / 4),
+                width: face.width * 1.5, height: face.height * 1.5 };
+  try {
+    const jpeg = await results.mediaFrame(prediction, box, { maxWidth: 320 });
+    let binary = '';
+    for (let i = 0; i < jpeg.length; i += 0x8000) binary += String.fromCharCode(...jpeg.subarray(i, i + 0x8000));
+    return btoa(binary);
+  } catch (e) {
+    console.warn('no thumbnail', e);
+    return null;
+  }
+}
+
+async function onSelected(prediction) {
+  const thumb = await thumbnail(prediction);
+  const answer = await fetch('/api/selected', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                 body: JSON.stringify({ prediction, thumbnail: thumb }) });
+  const { sightings } = await answer.json();
+  const list = $('sightings');
+  if (list.querySelector('.empty')) list.innerHTML = '';
+  for (const sighting of sightings) {
+    const row = document.createElement('div');
+    row.className = 'sighting';
+    row.innerHTML = (thumb ? `<img src="data:image/jpeg;base64,${thumb}">` : '<div class="noimg"></div>') +
+                    `<div><b class="${sighting.name ? '' : 'unknown'}"></b><small></small></div>`;
+    row.querySelector('b').textContent = sighting.name ?? 'Unknown';
+    row.querySelector('small').textContent = `similarity ${sighting.similarity.toFixed(2)} · ${sighting.seconds}s into the stream`;
+    list.prepend(row);
+  }
+}
+
+// The live predictions' people and faces, in the video's own pixels.
+function draw(prediction) {
+  const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
+  canvas.width = video.videoWidth || 1;
+  canvas.height = video.videoHeight || 1;
+  Object.assign(canvas.style, { width: `${video.clientWidth}px`, height: `${video.clientHeight}px` });
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!prediction) return;
+  const sx = canvas.width / (prediction.source_width || canvas.width);
+  const sy = canvas.height / (prediction.source_height || canvas.height);
+  ctx.lineWidth = 2;
+  ctx.font = '14px system-ui';
+  for (const person of prediction.objects || []) {
+    ctx.strokeStyle = '#3b82f6';
+    ctx.strokeRect(person.x * sx, person.y * sy, person.width * sx, person.height * sy);
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillText(`#${person.trackId ?? '-'}`, person.x * sx + 4, person.y * sy + 16);
+    for (const face of person.objects || []) {
+      ctx.strokeStyle = '#f59e0b';
+      ctx.strokeRect(face.x * sx, face.y * sy, face.width * sx, face.height * sy);
+    }
+  }
+}
+
+(async () => {
+  config = await (await fetch('/api/watch')).json();
+  $('status').textContent = config.mode === 'instance' ? 'On-premise instance' : "EyePop's cloud";
+  $('start').disabled = false;
+})();
+</script>
+</body>
+</html>

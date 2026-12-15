@@ -1,10 +1,17 @@
-"""The library UI on http://localhost:8080, and the on-premise webhook receiver.
+"""The library UI on http://localhost:8090, the /watch webcam page, and the
+on-premise webhook receiver.
 
     python server.py
 
 Label enrolled faces into people, add photos and videos to enroll, and follow the
-sightings that client.py and the webhook receiver record. The UI has no login and
-listens on localhost only; the receiver (receiver.py) starts when WEBHOOK_TOKEN is set.
+sightings that client.py, /watch and the webhook receiver record. The UI has no login
+and listens on localhost only; the receiver (receiver.py) starts when WEBHOOK_TOKEN is set.
+
+/watch streams the browser's webcam over WebRTC with the EyePop Node SDK, to EyePop's
+cloud, or with WATCH_MODE=instance to the on-premise instance at INSTANCE_URL. The page
+draws the live predictions and posts each selected one here, with its face's thumbnail
+when the source is recorded (MEDIA_CACHE_SECONDS). In cloud mode the page gets a
+short-lived token from /api/eyepop-token; the API key never leaves this process.
 """
 import base64
 import json
@@ -15,7 +22,8 @@ import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
 
@@ -23,11 +31,14 @@ load_dotenv()
 
 import library  # noqa: E402
 import receiver  # noqa: E402
-from client import predictions  # noqa: E402
+from client import MEDIA_CACHE_SECONDS, predictions  # noqa: E402
 from faces import faces_in  # noqa: E402
-from recognize import FrameReader, enroll  # noqa: E402
+from pop import video_pop  # noqa: E402
+from recognize import INSTANCE_URL, GivenFrame, describe, enroll, recognize  # noqa: E402
 
-PORT = int(os.getenv("PORT", "8080"))
+PORT = int(os.getenv("PORT", "8090"))  # an on-premise instance has 8080
+EYEPOP_URL = os.getenv("EYEPOP_URL", "https://compute.eyepop.ai").rstrip("/")
+WATCH_MODE = os.getenv("WATCH_MODE", "cloud")  # or "instance"
 STATIC = Path(__file__).parent / "static"
 UPLOADS = library.DATA_DIR / "uploads"
 ENROLLING: dict[str, str] = {}  # upload -> its status, for the UI
@@ -47,12 +58,50 @@ def cameras() -> list[dict]:
     return found
 
 
+_token: dict = {"access_token": None, "expires_at": 0.0}
+
+
+def eyepop_token() -> str:
+    """A short-lived bearer token for the browser, exchanged for the API key."""
+    if _token["access_token"] and _token["expires_at"] > time.time() + 300:
+        return _token["access_token"]
+    account = os.getenv("EYEPOP_ACCOUNT_UUID")
+    query = f"?{urlencode({'account_uuid': account})}" if account else ""
+    request = Request(f"{EYEPOP_URL}/v1/auth/authenticate{query}", method="POST",
+                      headers={"Authorization": f"Bearer {os.environ['EYEPOP_API_KEY']}"})
+    with urlopen(request, timeout=15) as answer:
+        token = json.loads(answer.read())
+    _token.update(access_token=token["access_token"], expires_at=time.time() + token["expires_in"])
+    return _token["access_token"]
+
+
+def watch_config() -> dict:
+    """What /watch connects to, and the Pop it runs."""
+    instance = WATCH_MODE == "instance"
+    return {"mode": WATCH_MODE, "eyepopUrl": INSTANCE_URL if instance else EYEPOP_URL,
+            "pop": json.loads(video_pop().model_dump_json(exclude_none=True)),
+            "mediaCacheSeconds": MEDIA_CACHE_SECONDS or None}
+
+
+def selected(conn, body: dict) -> list[dict]:
+    """A selected prediction from /watch, with the thumbnail the page read from its
+    recording, if any."""
+    jpeg = base64.b64decode(body["thumbnail"]) if body.get("thumbnail") else None
+    sightings = []
+    for face in faces_in(body["prediction"]):
+        found = recognize(conn, face, "webcam", GivenFrame(jpeg))
+        print(f"[webcam] {describe(face, found)}")
+        sightings.append({"name": found.name if found.person_id else None,
+                          "similarity": round(found.similarity, 2), "seconds": round(face.seconds, 1)})
+    return sightings
+
+
 def enroll_upload(path: Path) -> None:
     ENROLLING[path.name] = "enrolling"
     try:
         with closing(library.connect()) as conn:
-            frames, added = FrameReader(str(path)), 0
-            for prediction in predictions(str(path)):
+            added = 0
+            for prediction, frames in predictions(str(path)):
                 for face in faces_in(prediction):
                     added += enroll(conn, face, path.name, frames) is not None
         ENROLLING[path.name] = f"{added} face(s) enrolled"
@@ -80,6 +129,14 @@ class Handler(BaseHTTPRequestHandler):
         with closing(library.connect()) as conn:
             if url.path == "/":
                 self._send(200, (STATIC / "index.html").read_bytes(), "text/html")
+            elif url.path == "/watch":
+                self._send(200, (STATIC / "watch.html").read_bytes(), "text/html")
+            elif url.path == "/eyepop.min.js":
+                self._send(200, (STATIC / "eyepop.min.js").read_bytes(), "text/javascript")
+            elif url.path == "/api/watch":
+                self._json(watch_config())
+            elif url.path == "/api/eyepop-token":
+                self._json({"access_token": eyepop_token()})
             elif m := re.fullmatch(r"/thumbnail/([0-9a-f]+\.jpg)", url.path):
                 path = library.THUMBNAIL_DIR / m[1]
                 self._send(200, path.read_bytes(), "image/jpeg") if path.exists() else self._json({}, 404)
@@ -120,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 path.write_bytes(base64.b64decode(body["data"]))
                 threading.Thread(target=enroll_upload, args=(path,), daemon=True).start()
                 self._json({"enrolling": path.name})
+            elif self.path == "/api/selected":  # {prediction, thumbnail: base64 JPEG or null}
+                self._json({"sightings": selected(conn, body)})
             else:
                 self._json({}, 404)
 

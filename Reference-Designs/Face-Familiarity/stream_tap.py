@@ -11,15 +11,14 @@ import collections
 import queue
 import threading
 import time
-import uuid
 from typing import NamedTuple
 
 import av
 import cv2
 import numpy as np
 
-import library
 from faces import Face
+from recognize import Frames, padded, save_thumbnail
 
 MIN_CROP_PX = 112  # small faces are scaled up to this, for the UI
 WAIT_FOR_FRAME_S = 5.0
@@ -56,7 +55,7 @@ class _QueueReader:
         return out
 
 
-class StreamTap:
+class StreamTap(Frames):
     def __init__(self, keep_s: float = 30.0):
         self.keep_s = keep_s
         self.lock = threading.Lock()
@@ -154,14 +153,12 @@ class StreamTap:
         frame = self.frame_at(face.seconds)
         if frame is None:
             return None
-        x, y, w, h = (int(v) for v in face.box)
-        pad_x, pad_y = w // 4, h // 4
-        crop = frame[max(0, y - pad_y):y + h + pad_y, max(0, x - pad_x):x + w + pad_x]
+        x, y, w, h = padded(face.box)
+        crop = frame[y:y + h, x:x + w]
         if crop.size == 0:
             return None
         if min(crop.shape[:2]) < MIN_CROP_PX:
             scale = MIN_CROP_PX / min(crop.shape[:2])
             crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        name = f"{uuid.uuid4().hex[:12]}.jpg"
-        cv2.imwrite(str(library.THUMBNAIL_DIR / name), crop)
-        return name
+        ok, jpeg = cv2.imencode(".jpg", crop)
+        return save_thumbnail(jpeg.tobytes()) if ok else None

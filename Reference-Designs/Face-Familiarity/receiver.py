@@ -2,11 +2,13 @@
 
 The instance runs the Pop on its cameras around the clock and POSTs each event to
 this receiver (https://docs.eyepop.ai/platform/outputs). Nothing here holds a
-connection to EyePop or sees a frame; only `prediction.selected` events matter, one
-per person who walked by, carrying their face-ID vector.
+connection to EyePop; only `prediction.selected` events matter, one per person who
+walked by, carrying their face-ID vector. A stream that records to the instance's
+media cache names its recording in each event (`media_id`), and the face's thumbnail
+is read from it at the selected frame's timestamp.
 
     eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \\
-      --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
+      --media-cache-seconds 3600 --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
 
 Started by server.py on WEBHOOK_PORT when WEBHOOK_TOKEN is set. It listens on every
 interface, since the instance's container reaches it by the machine's LAN address,
@@ -21,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import library
 from faces import faces_in
-from recognize import describe, recognize
+from recognize import NO_FRAMES, describe, instance_frames, recognize
 
 WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "9099"))
 WEBHOOK_TOKEN = os.getenv("WEBHOOK_TOKEN", "")
@@ -39,8 +41,9 @@ def handle(conn, event: dict) -> None:
         STREAM_STATUS[stream] = event.get("status", "?")
         print(f"[{stream}] {STREAM_STATUS[stream]}")
     elif event["event_type"] == "prediction.selected":
+        frames = instance_frames(event["media_id"]) if event.get("media_id") else NO_FRAMES
         for face in faces_in(event["content"]):
-            print(f"[{stream}] {describe(face, recognize(conn, face, stream))}")
+            print(f"[{stream}] {describe(face, recognize(conn, face, stream, frames))}")
     library.mark_delivered(conn, event["event_id"])
 
 
