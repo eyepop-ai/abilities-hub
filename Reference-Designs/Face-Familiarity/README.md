@@ -15,11 +15,12 @@ example, grown into an application with two ways to deploy it:
 | How results arrive | Over the SDK connection | POSTed to a [webhook](https://docs.eyepop.ai/platform/outputs), only `prediction.selected` |
 | Video leaves the site | Yes | No |
 | Cameras it can read | Only ones reachable from the internet: EyePop's cloud fetches the URL | Any camera on the site's network |
-| Face thumbnails | Yes, for files | No: webhooks carry vectors, not frames |
+| A webcam in the browser (`/watch`) | Streamed to EyePop's cloud over WebRTC | Streamed to the instance over WebRTC |
+| Face thumbnails | From the file; from a camera or webcam when it is recorded (`MEDIA_CACHE_SECONDS`) | From the stream's recording in the instance's media cache |
 | Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
-Either way, the predictions end up in the same place: `recognize.py` matches each
-face against the library and records the sighting.
+Every mode ends in the same place: `recognize.py` matches each face against the
+library, records the sighting and keeps a thumbnail of the face.
 
 > [!WARNING]
 > A face-ID vector identifies a person. Before you collect them from real cameras,
@@ -28,70 +29,26 @@ face against the library and records the sighting.
 
 ## Components and data flow
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/modes-dark.svg">
+  <img alt="Client mode: client.py and the /watch page send media to EyePop's cloud and get selected predictions and face frames back. On-premise mode: the instance runs the cameras and posts selected predictions to receiver.py, which reads the face frame back; /watch can stream a webcam to the instance too. Every mode hands selected faces to recognize.py, library.py and the server.py UI." src="docs/modes-light.svg">
+</picture>
+
 **Client mode.** `client.py` holds the SDK connection to EyePop's cloud for as long as
-it runs. It sends the Pop and the media; EyePop sends back one selected prediction per
-person. A local file also gives the face thumbnail, cut from the selected frame.
+it runs: it sends the Pop and the media, and EyePop sends back one selected prediction
+per person. The `/watch` page does the same from a browser, streaming its webcam over
+WebRTC with the EyePop Node SDK and a short-lived token from `server.py`.
 
-```mermaid
-flowchart LR
-  subgraph machine["Your machine"]
-    files["Photos and videos"]
-    browser["Browser"]
-    server["server.py<br/>library UI, localhost:8080"]
-    client["client.py<br/>EyePop SDK"]
-    recognize["recognize.py<br/>enroll / recognize"]
-    library[("library.py<br/>SQLite + thumbnails")]
-  end
-  subgraph cloud["EyePop cloud"]
-    worker["Worker running pop.py<br/>VIDEO_POP or PHOTO_POP"]
-  end
-  camera["RTSP camera<br/>reachable from the internet"]
+**On-premise mode.** The CLI starts a persistent stream once; from then on the instance
+reads the camera, runs the Pop on its own hardware, records the video to its media
+cache, and POSTs each selection to the receiver with the recording's `media_id`. The
+receiver reads the face's frame back from the instance. No video leaves the site; the
+instance only reaches out to EyePop to register and download models. `/watch` with
+`WATCH_MODE=instance` streams a browser's webcam to the same instance.
 
-  files -- "client.py enroll / watch" --> client
-  browser -- "Enroll: upload" --> server
-  server -- "same SDK path" --> client
-  client -- "Pop + media" --> worker
-  camera -. "fetched by the worker<br/>(load_from)" .-> worker
-  worker -- "prediction.selected<br/>one per person" --> client
-  client -- "faces_in()" --> recognize
-  files -. "selected frame:<br/>thumbnail" .-> recognize
-  recognize --> library
-  server <--> library
-  browser <--> server
-```
-
-**On-premise mode.** The CLI starts a persistent stream once; from then on the
-instance reads the camera, runs the Pop on its own hardware and POSTs each selection to
-the receiver. The app holds no connection to EyePop, and no video leaves the site. The
-instance only reaches out to EyePop to register and download models.
-
-```mermaid
-flowchart LR
-  subgraph site["Your network"]
-    camera["RTSP cameras / webcam"]
-    cli["eyepop CLI<br/>instance stream start"]
-    subgraph instance["EyePop on-premise instance"]
-      stream["Persistent stream door<br/>runs pop.json"]
-    end
-    subgraph app["This app"]
-      receiver["receiver.py<br/>port 9099, bearer token"]
-      recognize["recognize.py<br/>recognize"]
-      library[("library.py<br/>SQLite")]
-      server["server.py<br/>library UI, localhost:8080"]
-    end
-    browser["Browser"]
-  end
-  eyepop["EyePop cloud"]
-
-  cli -- "once: pop + webhook output" --> stream
-  camera -- "video, continuously" --> stream
-  stream -- "POST eyepop.agent_event.v1<br/>prediction.selected,<br/>stream.status_changed" --> receiver
-  receiver -- "faces_in()" --> recognize
-  recognize --> library
-  server <--> library
-  browser <--> server
-  stream -. "outbound HTTPS:<br/>register, download models" .-> eyepop
-```
+A selection arrives after its frame has passed, often seconds later, when the person
+leaves. Its thumbnail is read from the source's recording by the selected frame's
+timestamp; a local file is read directly.
 
 With `--relay --relay-results instance` the instance sends the video to EyePop's cloud
 to run the Pop instead, and the results come back through the same webhook.
@@ -123,13 +80,15 @@ Matching (`library.py`) is nearest neighbor: a face is as familiar as its best c
 | `client.py` | Client mode: the SDK runs the Pop and streams the selections back |
 | `receiver.py` | On-premise mode: the webhook receiver for persistent streams |
 | `server.py`, `static/index.html` | The library UI, which also starts the receiver |
+| `static/watch.html`, `static/eyepop.min.js` | `/watch`: a browser's webcam, to the cloud or the instance, with the EyePop Node SDK 4.7.2 |
+| `docs/diagram.py` | Draws the picture above (`python docs/diagram.py`) |
 
 ## Set up
 
 ```bash
 python3 -m pip install -r requirements.txt
 cp .env.example .env      # set EYEPOP_API_KEY
-python3 server.py         # http://localhost:8080
+python3 server.py         # http://localhost:8090
 ```
 
 ## 1. Enroll and label people
@@ -171,17 +130,32 @@ The client asks only for `prediction.selected` events, so it receives one messag
 person instead of one per frame. It runs as long as the client does: when it stops,
 the camera stops being watched.
 
+A camera gets thumbnails when EyePop records it: set `MEDIA_CACHE_SECONDS` (say `600`)
+and each selection's face is read back from the recording. This needs a pipeline API
+with a media cache; where it has none, EyePop refuses the source with "this pipeline
+API has none", so leave the setting empty there and sightings come without a picture.
+
+### Watch a webcam in the browser
+
+Open <http://localhost:8090/watch> and **Start webcam**. The page streams the webcam to
+EyePop over WebRTC, draws each person and face live, and posts every selected
+prediction to `server.py`, which matches it like any other. With `MEDIA_CACHE_SECONDS`
+set, the page reads each face's frame from the webcam's recording first, so the
+sighting has a picture. In cloud mode the page asks `server.py` for a short-lived
+token; the API key never reaches the browser.
+
 ## 2b. Recognize: on-premise mode
 
 The instance runs the Pop on the camera around the clock and delivers each selection
 to this app's webhook receiver. No video leaves the machine, and this app holds no
 connection to EyePop.
 
-1. Set up an instance with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.28.0 or later, with its history on, which streams need:
+1. Set up an instance with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.29.0 or later (worker 4.34.12 or later), with its history on, which streams need, and a [media cache](https://docs.eyepop.ai/deploying/on-premise/media-cache) to record the cameras to:
 
    ```bash
    eyepop instance init --pop pop.json
    eyepop instance set --history on
+   eyepop instance set --media-cache disk --media-cache-retention 1h
    ```
 
 2. Give the receiver a token in `.env` and restart `server.py`. It listens on port 9099 on every interface, since the instance's container reaches it by the machine's address, and refuses requests without the token:
@@ -195,10 +169,11 @@ connection to EyePop.
    ```bash
    export FF_WEBHOOK_AUTH="Bearer a-long-random-string"
    eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \
+     --media-cache-seconds 3600 \
      --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
    ```
 
-   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`.
+   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A person is selected when they leave, so keep the recording longer than anyone stays in view; an hour is plenty for a door.
 
 Delivery is at least once and retried, so the receiver skips an event it has handled
 (`event_id`), answers 5xx when it fails so the instance retries, and accepts batched
@@ -207,9 +182,13 @@ No GPU on site? Add `--relay --relay-results instance`: the instance sends the v
 to EyePop's cloud to run the Pop and delivers the results to the receiver as before
 ([Relay to the Cloud](https://docs.eyepop.ai/deploying/on-premise/relay)).
 
-Persistent streams cannot record their video, so a webhook sighting has no picture.
-Enroll people in client mode, where thumbnails exist; an unknown face from a camera
-still joins the library and its suggested groups, shown without an image.
+The receiver reads each face from the instance at `INSTANCE_URL`
+(`http://127.0.0.1:8080`), which answers a request from its own machine without
+credentials. A sighting whose frame has expired, or a stream started without
+`--media-cache-seconds`, is recorded without a picture.
+
+To watch a browser's webcam on the instance instead of EyePop's cloud, set
+`WATCH_MODE=instance` and open `/watch` as in client mode.
 
 ## Tuning
 
@@ -220,6 +199,9 @@ still joins the library and its suggested groups, shown without an image.
 | `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
 | `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
 | `--interval` | `client.py watch` | none | Recognize people who stay in view, at more face-ID runs |
+| `MEDIA_CACHE_SECONDS` | `.env` | empty | Thumbnails for cameras and the webcam in client mode, at the cost of recording them |
+| `--media-cache-seconds` | `instance stream start` | none | The same on premise: how long a camera's video is kept to read faces from |
+| `WATCH_MODE`, `INSTANCE_URL` | `.env` | `cloud`, `http://127.0.0.1:8080` | Where `/watch` streams, and the instance the receiver reads frames from |
 | `PERSON_DETECTOR` | `pop.py` | `eyepop.person.medium` | Step down to `.small` or `.nano` for more frames per second on a busy camera |
 
 Every vector in the library must come from the same face-ID model: vectors from two
@@ -229,6 +211,10 @@ sizes are not comparable. Re-enroll if you change `FACE_ID`.
 
 This is a reference design, not a hosted service. The UI has no login and listens on
 localhost only. SQLite suits one site's library, not many concurrent writers.
+
+`/watch` on an instance has no thumbnails yet: the Node SDK 4.7.2 does not ask an
+instance to record a WebRTC source, so its sightings come without a picture. In
+cloud mode and on persistent streams they have one.
 
 ## License
 

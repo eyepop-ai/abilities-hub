@@ -3,52 +3,108 @@
 `enroll` adds a face to the library for a person to label. `recognize` matches a
 walk-by against the library and records the sighting; an unknown face with a clear
 view is enrolled as well, unlabeled, so a returning stranger can be labeled later.
-The client (client.py) and the webhook receiver (server.py) both call these.
+The client (client.py), the webhook receiver (receiver.py) and the browser's /watch
+page (server.py) all call these, each with the frames it can cut a thumbnail from.
 """
+import os
 import uuid
-from pathlib import Path
+from typing import Callable
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
 
 import cv2
 
 import library
 from faces import Face
 
+INSTANCE_URL = os.getenv("INSTANCE_URL", "http://127.0.0.1:8080").rstrip("/")
+THUMBNAIL_WIDTH = 320
 
-class FrameReader:
-    """Face thumbnails from a local video or photo. A camera has none: by the time a
-    selection arrives, its frame has passed."""
 
-    def __init__(self, path: str | None):
-        self.path = path if path and Path(path).exists() else None
+def padded(box: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    """A face box with a quarter of its size around it, which a thumbnail shows."""
+    x, y, w, h = box
+    return int(max(0, x - w / 4)), int(max(0, y - h / 4)), int(w * 1.5), int(h * 1.5)
+
+
+def save_thumbnail(jpeg: bytes) -> str:
+    name = f"{uuid.uuid4().hex[:12]}.jpg"
+    (library.THUMBNAIL_DIR / name).write_bytes(jpeg)
+    return name
+
+
+class Frames:
+    """Where a face's thumbnail comes from. The base has none."""
 
     def thumbnail(self, face: Face) -> str | None:
-        if self.path is None:
-            return None
+        return None
+
+
+class FileFrames(Frames):
+    """Thumbnails cut from a local video or photo, at the selected frame."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def thumbnail(self, face: Face) -> str | None:
         capture = cv2.VideoCapture(self.path)  # a photo reads as a one-frame video
         capture.set(cv2.CAP_PROP_POS_MSEC, face.seconds * 1000)
         ok, frame = capture.read()
         capture.release()
         if not ok:
             return None
-        x, y, w, h = (int(v) for v in face.box)
-        pad_x, pad_y = w // 4, h // 4
-        crop = frame[max(0, y - pad_y):y + h + pad_y, max(0, x - pad_x):x + w + pad_x]
-        name = f"{uuid.uuid4().hex[:12]}.jpg"
-        cv2.imwrite(str(library.THUMBNAIL_DIR / name), crop)
-        return name
+        x, y, w, h = padded(face.box)
+        ok, jpeg = cv2.imencode(".jpg", frame[y:y + h, x:x + w])
+        return save_thumbnail(jpeg.tobytes()) if ok else None
 
 
-NO_FRAMES = FrameReader(None)
+class RecordedFrames(Frames):
+    """Thumbnails read from a recording in a media cache, by the selected frame's
+    timestamp: a camera's frame is gone by the time its selection arrives, but the
+    source's recording keeps it. `read(timestamp_ns, bbox)` returns the cropped JPEG."""
+
+    def __init__(self, read: Callable[[int, tuple[int, int, int, int]], bytes]):
+        self.read = read
+
+    def thumbnail(self, face: Face) -> str | None:
+        try:
+            return save_thumbnail(self.read(face.timestamp, padded(face.box)))
+        except Exception as e:  # expired, or no recording: the sighting stands without a picture
+            print(f"no thumbnail: {e}")
+            return None
 
 
-def enroll(conn, face: Face, source: str, frames: FrameReader = NO_FRAMES) -> int | None:
+def instance_frames(media_id: str) -> RecordedFrames:
+    """A recording on the on-premise instance on this machine, which answers a local
+    request without credentials."""
+    def read(timestamp_ns: int, bbox: tuple[int, int, int, int]) -> bytes:
+        query = urlencode({"timestamp": timestamp_ns, "bbox": ",".join(map(str, bbox)), "maxWidth": THUMBNAIL_WIDTH})
+        with urlopen(f"{INSTANCE_URL}/media/{quote(media_id, safe='')}/frame?{query}", timeout=15) as answer:
+            return answer.read()
+    return RecordedFrames(read)
+
+
+class GivenFrame(Frames):
+    """A thumbnail the browser already read from its recording."""
+
+    def __init__(self, jpeg: bytes | None):
+        self.jpeg = jpeg
+
+    def thumbnail(self, face: Face) -> str | None:
+        return save_thumbnail(self.jpeg) if self.jpeg else None
+
+
+NO_FRAMES = Frames()
+
+
+def enroll(conn, face: Face, source: str, frames: Frames = NO_FRAMES) -> int | None:
     if not face.enrollable:
         return None
     return library.add_face(conn, face.embedding, source=source, seconds=face.seconds,
                             confidence=face.confidence, thumbnail=frames.thumbnail(face))
 
 
-def recognize(conn, face: Face, source: str, frames: FrameReader = NO_FRAMES) -> library.Match:
+def recognize(conn, face: Face, source: str, frames: Frames = NO_FRAMES) -> library.Match:
     found = library.match(conn, face.embedding)
     face_id = enroll(conn, face, source, frames) if found.person_id is None else None
     library.add_sighting(conn, source=source, track_id=face.track_id, seconds=face.seconds,

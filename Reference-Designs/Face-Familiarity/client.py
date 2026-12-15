@@ -10,10 +10,12 @@ frame and returns one selected prediction per person, so this client only asks f
 `prediction.selected` and handles a handful of events instead of every frame.
 A camera must be reachable from the internet: EyePop's cloud fetches its URL. For
 cameras on a private network, or that should run unattended, see the on-premise
-mode in README.md.
+mode in README.md. A file gives thumbnails from itself; a camera gives them when
+MEDIA_CACHE_SECONDS asks EyePop to record it, where its pipeline API has a media cache.
 """
 import argparse
 import mimetypes
+import os
 
 from dotenv import load_dotenv
 from eyepop import EyePopSdk
@@ -23,7 +25,9 @@ load_dotenv()
 import library  # noqa: E402  (after load_dotenv: reads its settings from the environment)
 from faces import faces_in  # noqa: E402
 from pop import PHOTO_POP, video_pop  # noqa: E402
-from recognize import FrameReader, describe, enroll, recognize  # noqa: E402
+from recognize import THUMBNAIL_WIDTH, FileFrames, Frames, RecordedFrames, describe, enroll, recognize  # noqa: E402
+
+MEDIA_CACHE_SECONDS = int(os.getenv("MEDIA_CACHE_SECONDS") or 0)
 
 
 def is_photo(source: str) -> bool:
@@ -31,17 +35,25 @@ def is_photo(source: str) -> bool:
 
 
 def predictions(source: str, interval: float | None = None):
-    """A photo's one prediction, or a video's or camera's selected predictions."""
+    """A photo's one prediction, or a video's or camera's selected predictions, each
+    with the frames its thumbnails are cut from."""
     if is_photo(source):
         with EyePopSdk.sync_worker(pop=PHOTO_POP) as endpoint:
-            yield endpoint.upload(source).predict()
+            yield endpoint.upload(source).predict(), FileFrames(source)
         return
     with EyePopSdk.sync_worker(pop=video_pop(interval)) as endpoint:
-        load = endpoint.load_from if "://" in source else endpoint.upload
-        job = load(source, events=["prediction.selected"])
+        frames: Frames
+        if "://" not in source:
+            job, frames = endpoint.upload(source, events=["prediction.selected"]), FileFrames(source)
+        elif MEDIA_CACHE_SECONDS:
+            job = endpoint.load_from(source, events=["prediction.selected"], media_cache_seconds=MEDIA_CACHE_SECONDS)
+            frames = RecordedFrames(lambda timestamp, bbox: endpoint.media_frame(
+                job.media_id, timestamp, bbox=bbox, max_width=THUMBNAIL_WIDTH))
+        else:
+            job, frames = endpoint.load_from(source, events=["prediction.selected"]), Frames()
         while (prediction := job.predict()) is not None:
             if prediction.get("selected"):
-                yield prediction
+                yield prediction, frames
 
 
 def main() -> None:
@@ -57,17 +69,16 @@ def main() -> None:
     conn = library.connect()
     if args.command == "enroll":
         for source in args.sources:
-            frames, added, seen = FrameReader(source), 0, 0
-            for prediction in predictions(source):
+            added, seen = 0, 0
+            for prediction, frames in predictions(source):
                 for face in faces_in(prediction):
                     seen += 1
                     added += enroll(conn, face, source, frames) is not None
             print(f"{source}: {seen} face(s), {added} clear enough to enroll")
-        print("Label them at http://localhost:8080")
+        print(f"Label them at http://localhost:{os.getenv('PORT', '8090')}")
     else:
-        frames = FrameReader(args.source)
         try:
-            for prediction in predictions(args.source, args.interval):
+            for prediction, frames in predictions(args.source, args.interval):
                 for face in faces_in(prediction):
                     print(describe(face, recognize(conn, face, args.source, frames)))
         except KeyboardInterrupt:
