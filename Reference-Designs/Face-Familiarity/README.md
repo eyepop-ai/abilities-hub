@@ -192,21 +192,23 @@ connection to EyePop.
    python3 server.py
    ```
 
-   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it by the machine's address, and refuses a request without the token. Check that it answers on the address the instance will use; a 401 means it runs and wants the token:
+   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it by the machine's address, and refuses a request without the token. The instance reaches it by this machine's LAN address. `hostname -I` lists the machine's addresses; the LAN one is usually first, e.g. `192.168.x.x` or `10.x.x.x` (others are VPNs such as Tailscale's `100.x.x.x`, and Docker's `172.17.0.1` and up). Keep it in a variable, and check that the receiver answers on it; a 401 means it runs and wants the token:
 
    ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://192.168.1.50:9099/eyepop   # 401
+   hostname -I
+   RECEIVER_IP=192.168.1.50   # placeholder: this machine's LAN address from hostname -I
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://$RECEIVER_IP:9099/eyepop   # 401
    ```
 
    A firewall on the machine must let the instance's container reach port 9099.
 
-3. Start a stream per camera, named for where it is, with an output to the receiver. Use the machine's LAN address, not `127.0.0.1`, which is the container itself. The token is read from an environment variable, so it never lands in your shell history:
+3. Start a stream per camera, named for where it is, with an output to the receiver at `$RECEIVER_IP` from step 2, not `127.0.0.1`, which is the container itself. The camera's url is a placeholder too: use your camera's RTSP url. The token is read from an environment variable, so it never lands in your shell history:
 
    ```bash
    export FF_WEBHOOK_AUTH="Bearer $(sed -n 's/^WEBHOOK_TOKEN=//p' .env)"
    eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \
      --media-cache-seconds 3600 \
-     --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
+     --output "webhook=http://$RECEIVER_IP:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH"
    ```
 
    `eyepop instance stream list` shows how its deliveries go. The terminal running `server.py` logs what arrives, with the time and the stream: each sighting, each change of the stream's status, with the cause when it fails (`STREAM FAILED, stream error: …`), an event it could not handle, and a delivery it refused, such as one with a wrong token. The UI's Streams list shows each stream's last status. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A selection's frame is read back seconds after it happened, so an hour of recording is plenty.

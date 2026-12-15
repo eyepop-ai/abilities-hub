@@ -7,6 +7,7 @@ walks by, each carrying a face-ID vector. A stream that records to the instance'
 media cache names its recording in each event (`media_id`), and the face's thumbnail
 is read from it at the selected frame's timestamp.
 
+    # 192.168.1.20 is the camera and 192.168.1.50 this machine's LAN address (hostname -I): placeholders
     eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \\
       --media-cache-seconds 3600 --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
 
