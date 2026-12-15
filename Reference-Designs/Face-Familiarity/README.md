@@ -171,6 +171,15 @@ connection to EyePop.
    eyepop instance set --media-cache disk --media-cache-retention 1h
    ```
 
+   Optionally, on a CUDA host, [optimize the models](https://docs.eyepop.ai/deploying/on-premise/optimize) for its GPU and restart the instance to serve them:
+
+   ```bash
+   eyepop instance optimize
+   eyepop instance restart
+   ```
+
+   It raises throughput. Compiling takes minutes per model, but only once: the compiled models are kept and reused by every later start, until the Pop changes. The instance keeps serving while it compiles, so this can be done any time later too, e.g. once more cameras need the throughput.
+
 2. Give the receiver a token in `.env` and restart `server.py`. It listens on port 9099 on every interface, since the instance's container reaches it by the machine's address, and refuses requests without the token:
 
    ```bash
