@@ -14,9 +14,10 @@ README.md is the design. Notes on keeping it right:
   for on-premise streams. The docs' example has no interval; the threshold below was checked
   without one, so re-check it on interval selections.
 - Every vector in a library comes from one face-ID model. Changing `FACE_ID` means re-enrolling.
-- The face-ID crop keeps the docs' `boxPadding=1.25`: without it, on the walk-by video, Sam's
-  return visit scored 0.10 against his first, below two strangers' 0.17. Thumbnails, which no
-  model sees, show the unpadded face box (`recognize.pixels`); the UI fits it with
+- The face-ID crop keeps the docs' `boxPadding=1.25`. A sweep on the walk-by video (0 to 2.0)
+  found it ties 2.0 for the widest gap between Sam's return visit (0.29) and two strangers
+  (0.13); below 0.5 Sam cannot be told from strangers (0.10 against 0.15 unpadded). Thumbnails,
+  which no model sees, show the unpadded face box (`recognize.pixels`); the UI fits it with
   `object-fit: contain`.
 - `FAMILIARITY_THRESHOLD` (0.25) was checked on the docs' walk-by video (return visits 0.61 and
   0.30, different people at most 0.12) without an interval: re-check it whenever the Pop changes.
