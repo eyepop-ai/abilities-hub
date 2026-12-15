@@ -166,10 +166,10 @@ connection to EyePop.
 1. Set up an instance with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.29.0 or later (worker 4.34.12 or later), with its history on, which streams need, and a [media cache](https://docs.eyepop.ai/deploying/on-premise/media-cache) to record the cameras to:
 
    ```bash
-   eyepop instance init --pop pop.json
-   eyepop instance set --history on
-   eyepop instance set --media-cache disk --media-cache-retention 1h
+   eyepop instance init --pop pop.json --history on --media-cache disk --media-cache-retention 1h
    ```
+
+   For an instance you already have, `eyepop instance set` takes the same flags: `eyepop instance set --history on --media-cache disk --media-cache-retention 1h`.
 
    Optionally, [optimize the models](https://docs.eyepop.ai/deploying/on-premise/optimize) for the host's accelerator (NVIDIA GPU, Jetson, Intel OpenVINO or Qualcomm QNN; a CPU-only host has nothing to optimize) and restart the instance to serve them:
 
