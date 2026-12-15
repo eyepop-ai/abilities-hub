@@ -1,153 +1,161 @@
 # Face Familiarity
 
-A local reference design for scoring **how familiar a face is** against a
-library of people you've previously labeled — from a recorded video, a
-single photo, or a live webcam feed. Built on EyePop.ai's
-Person → Face → Face-Embedding pipeline.
+Recognize the people who walk past a camera against a library of people you have
+labeled, and notice strangers who come back. Built on EyePop's
+[temporal context](https://docs.eyepop.ai/platform/temporal-context): people are
+tracked on every frame, and a face-ID vector is computed **once per person**, from the
+frame that shows their face best. It is the
+[Best Face-ID Vector from Walk-Bys](https://docs.eyepop.ai/platform/temporal-context/example-face-id-from-walk-bys)
+example, grown into an application with two ways to deploy it:
 
-Everything runs locally: a small stdlib Python HTTP server, SQLite for the
-face library, your filesystem for thumbnails/video cache. No database
-server, no build step, no framework. One EyePop API key is all the external
-dependency this needs.
+| | **Client mode** (`client.py`) | **On-premise mode** (`receiver.py`) |
+|---|---|---|
+| Where the Pop runs | EyePop's cloud | An [on-premise instance](https://docs.eyepop.ai/deploying/on-premise) next to the cameras |
+| Who holds the source | This app, as long as it runs | The instance, as a [persistent stream](https://docs.eyepop.ai/deploying/on-premise/streams), restarted on failure and reboot |
+| How results arrive | Over the SDK connection | POSTed to a [webhook](https://docs.eyepop.ai/platform/outputs), only `prediction.selected` |
+| Video leaves the site | Yes | No |
+| Face thumbnails | Yes, for files | No: webhooks carry vectors, not frames |
+| Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
-## Quickstart
+Either way, the predictions end up in the same place: `recognize.py` matches each
+face against the library and records the sighting.
 
-```bash
-python3.12 -m pip install -r requirements.txt
-cp .env.example .env        # then fill in EYEPOP_API_KEY (dashboard.eyepop.ai)
-python3.12 server.py        # -> http://localhost:8080
+> [!WARNING]
+> A face-ID vector identifies a person. Before you collect them from real cameras,
+> make sure you have the consent and the legal basis your jurisdiction requires, and
+> store them as the personal data they are.
+
+## How it works
+
+```
+person.medium ──crop──▶ tracking (reid) ──select_crop──▶ face.short-range ──crop──▶ face-id.large
+ every frame             every frame      once per person   conf ≥ 0.8, top 1    aligned    512 floats
 ```
 
-Open `http://localhost:8080`, drop in a video or a few photos, group and
-name the faces that come out, then hit "Score a video" or "Watch webcam" to
-see it recognize (or not) the people you just labeled.
+`pop.py` defines it, with the docs' settings:
 
-Requires Python 3.12 (scripts are `#!/usr/bin/env python3.12`; other 3.x
-versions will likely work but aren't tested). `yt-dlp` (a dependency) also
-needs a JS runtime on your PATH to get past YouTube's token challenge —
-Node.js satisfies this; see `common.py:download_youtube`'s comment if
-YouTube ingest 403s.
+* `eyepop.person.medium:latest` finds people; `tracking` with `eyepop.person.reid:latest` keeps each person's `trackId` when paths cross.
+* `select_crop` with `eyepop.person.face.short-range:latest` as the **relevancy model** picks the frame where the face is seen best. A person whose face is never found is never selected. Tracks shorter than 2 s are fragments and are skipped.
+* On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the crop is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it.
+* Without an interval each person is selected once, when they leave: right for walk-bys. `client.py watch --interval 5` selects people who stay in view every 5 s instead, so they are recognized before they leave.
 
-## The three pages
+A still photo never starts a track, so photos run `PHOTO_POP`: the same face-ID stages on every person, no tracking.
 
-| Route | What it's for |
+Matching (`library.py`) is nearest neighbor: a face is as familiar as its best cosine similarity to any **one** of a person's enrolled faces. At or above `FAMILIARITY_THRESHOLD` it is that person, below it, unknown. An unknown face with a clear view (≥ 0.9 confidence, ≥ 80 px wide) is enrolled unlabeled, so a stranger who comes back shows up as a group you can name.
+
+| File | What it is |
 |---|---|
-| `/` | **Label** — ingest a video/photo, group the faces that come out into named people. Drag-and-drop or the Browse button both work; a YouTube URL or a local path (if you're running this on the same machine as your browser, which is the default assumption everywhere in this project) work too. |
-| `/review` | **Score a video** — scan a new video against your labeled library; scrubs through with bounding boxes and familiar/unknown labels, lets you confirm detections straight into the library. |
-| `/watch` | **Live webcam** — real-time recognition over WebRTC. Tracks faces across frames, smooths the recognized/unknown decision so it doesn't flicker, and can add confidently-unknown-but-probably-someone-you-know faces to that person's collection automatically. See "How `/watch` talks to EyePop" below — it's the one page doing something architecturally unusual. |
+| `pop.py`, `pop.json` | The Pops; `pop.json` is `VIDEO_POP` for the CLI (`python pop.py > pop.json`) |
+| `faces.py` | Reads face-ID vectors out of a prediction, from the SDK or a webhook alike |
+| `library.py` | SQLite: people, enrolled faces, sightings; matching and grouping |
+| `recognize.py` | `enroll()` and `recognize()`, which every transport calls |
+| `client.py` | Client mode: the SDK runs the Pop and streams the selections back |
+| `receiver.py` | On-premise mode: the webhook receiver for persistent streams |
+| `server.py`, `static/index.html` | The library UI, which also starts the receiver |
 
-Each dataset (see below) has its own independent library — switch datasets
-from any page's header without losing anything.
-
-## How this actually works
-
-1. **Ingest**: sample frames from a video (or treat a single photo as a
-   one-frame video — same code path, no special case needed) through a Pop
-   chain of `eyepop.person` → crop → `eyepop.person.face.short-range` → crop
-   → `eyepop.face-id.large`. Every detected face becomes an unlabeled row
-   (thumbnail + 512-float embedding) in SQLite.
-2. **Label**: group unlabeled faces (by similarity-based clustering
-   suggestions, or by hand) into named people.
-3. **Score**: for a new video/photo/webcam frame, find each detected face's
-   nearest stored embedding by cosine similarity, *per individual stored
-   face, not a per-person average* — a centroid gets washed out once someone
-   has enough faces spanning different looks (glasses on/off, angle,
-   lighting). Below `FAMILIARITY_THRESHOLD`, report "Unknown" rather than
-   forcing the nearest label.
-
-`CALIBRATION.md` covers every tunable threshold in the pipeline above and how
-to re-derive it for your own data — the shipped defaults were tuned against
-one specific test library and won't necessarily transfer to yours.
-
-## Datasets
-
-Everything you label lives under `data/<dataset-name>/` (SQLite db,
-thumbnails, score reports) — completely independent per dataset. Switch or
-create one from the dropdown in any page's header; `downloads/` and `cache/`
-(raw video files, cached EyePop results) are shared across all datasets
-since they're content-addressed and re-downloading/re-inferring the same
-video for a second dataset would be wasteful.
+## Set up
 
 ```bash
-python3.12 ingest.py <youtube_url_or_path> [--interval 0.5]   # CLI, same as the UI's ingest
-python3.12 score.py <youtube_url_or_path> [--threshold 0.45]  # CLI, same as the UI's /review
-python3.12 reset.py [--yes] [--include-shared-cache]          # wipe the CURRENT dataset only
+python3 -m pip install -r requirements.txt
+cp .env.example .env      # set EYEPOP_API_KEY
+python3 server.py         # http://localhost:8080
 ```
 
-## How `/watch` talks to EyePop
-
-`/watch` is the one page where the *browser* talks to EyePop directly over
-WebRTC (`EyePopSdk.EyePop.workerEndpoint(...).process({source:
-{mediaStream}})`) instead of going through this app's own Python backend —
-necessary for real-time video, since round-tripping every frame through our
-server first would add a full extra hop of latency for no benefit.
-
-That means client-side JS needs *some* form of EyePop credential. **It never
-gets the raw `EYEPOP_API_KEY`.** Instead:
-
-1. The browser asks this server for a token: `GET /api/eyepop-token`.
-2. The server exchanges `EYEPOP_API_KEY` for a short-lived bearer token via
-   EyePop's own `POST /v1/auth/authenticate` (the same exchange the SDKs do
-   internally for API-key auth) and hands back *only* that token — see
-   `common.py:mint_eyepop_token`.
-3. The browser connects with `{accessToken: <token>, ...}`. The token is
-   good for the observed lifetime (~22h on staging) — comfortably longer
-   than any real `/watch` session, so there's no client-side refresh logic.
-
-If you're adapting this pattern elsewhere: this only works because a
-compute-api access token is *itself* meant to be short-lived and scoped the
-same as the key it came from — it's not a capability restriction, just a
-blast-radius one (a leaked token expires; a leaked API key doesn't, until you
-rotate it). Don't skip this step and ship the raw key to a browser instead —
-that key doesn't expire on its own.
-
-## Updating the JS SDK bundle
-
-`static/eyepop.min.js` is a vendored copy of `@eyepop.ai/eyepop`'s browser
-build (currently `3.17.3`) — no npm/webpack step in this project, so it's
-committed as a plain file and loaded via `<script src="/eyepop.min.js">`.
-To refresh it (e.g. after a new SDK release):
+## 1. Enroll and label people
 
 ```bash
-npm pack @eyepop.ai/eyepop@<version>
-tar xzf eyepop.ai-eyepop-*.tgz
-cp package/dist/eyepop.min.js static/eyepop.min.js
-rm -rf package eyepop.ai-eyepop-*.tgz
+python3 client.py enroll team-photo.jpg lobby-walkthrough.mp4
 ```
 
-Then update `requirements.txt`'s `eyepop` pin to match and re-verify
-`/watch` end to end — the JS SDK jumped major versions (1.x → 3.x) once
-already during this project's development and broke both auth (the
-`secretKey`/`liveIngress` API this page originally used no longer exists)
-and the live-streaming call shape. Don't assume a version bump is a no-op.
+or pick the files in the UI and **Enroll**. Each person who walks through a video gives
+one face, from their best frame; each person in a photo gives one. In the UI, select
+the unlabeled faces of one person and **Label selected** with their name.
+**Suggest groups** gathers alike faces so you can label a person's faces at once.
 
-## Known limitations
+## 2a. Recognize: client mode
 
-This is a **single-user local tool**, not a hosted service — there's no
-authentication on the app itself (anyone who can reach `localhost:8080` has
-full control: add/rename/delete people, wipe a dataset, etc.), and several
-things explicitly assume the server and the browser are the same machine
-(e.g. a local-path video source in the ingest field). That's fine for what
-this is; it is **not** safe to expose this server's port on a network
-without adding your own access control first.
+```bash
+python3 client.py watch lobby.mp4
+python3 client.py watch rtsp://192.168.1.20:554/stream1
+```
 
-Other things worth knowing before you build on this:
+On the docs' walk-by video, with the first visit of each person enrolled from the same
+video (hence 1.00), the two people who come back in other clothes are recognized:
 
-- No automated tests — changes were verified by hand against real EyePop
-  staging data throughout development (see `CLAUDE.md`'s dated log).
-- SQLite + local disk storage — fine for one person's use, not built for
-  concurrent multi-user writes or horizontal scaling.
-- The upstream face-embedding duplicate-tensor bug documented in
-  `CLAUDE.md` was confirmed fixed on EyePop's side, but the client-side
-  mitigation (`common.py:extract_faces`) is left in place defensively.
+```
+   20.38s  person #2    Ana                  similarity 1.00
+   23.42s  person #3    Alex                 similarity 1.00
+   34.67s  person #4    Sam                  similarity 1.00
+   48.04s  person #7    Bo                   similarity 1.00
+   52.92s  person #6    Cy                   similarity 1.00
+   57.17s  person #5    Alex                 similarity 0.61
+   81.21s  person #10   Di                   similarity 1.00
+   86.75s  person #9    Sam                  similarity 0.30
+```
 
-## Deep dive / design log
+The client asks only for `prediction.selected` events, so it receives one message per
+person instead of one per frame. It runs as long as the client does: when it stops,
+the camera stops being watched.
 
-`CLAUDE.md` is a dated running log of every design decision, bug, and
-calibration measurement made while building this — useful if you want the
-*why* behind something, or you're debugging a regression and want to know
-if a similar issue came up before.
+## 2b. Recognize: on-premise mode
+
+The instance runs the Pop on the camera around the clock and delivers each selection
+to this app's webhook receiver. No video leaves the machine, and this app holds no
+connection to EyePop.
+
+1. Set up an instance with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.28.0 or later, with its history on, which streams need:
+
+   ```bash
+   eyepop instance init --pop pop.json
+   eyepop instance set --history on
+   ```
+
+2. Give the receiver a token in `.env` and restart `server.py`. It listens on port 9099 on every interface, since the instance's container reaches it by the machine's address, and refuses requests without the token:
+
+   ```bash
+   WEBHOOK_TOKEN=a-long-random-string
+   ```
+
+3. Start a stream per camera, named for where it is, with an output to the receiver. Use the machine's LAN address, not `127.0.0.1`, which is the container itself. The token is read from an environment variable, so it never lands in your shell history:
+
+   ```bash
+   export FF_WEBHOOK_AUTH="Bearer a-long-random-string"
+   eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \
+     --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
+   ```
+
+   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`.
+
+Delivery is at least once and retried, so the receiver skips an event it has handled
+(`event_id`), answers 5xx when it fails so the instance retries, and accepts batched
+outputs. A webcam on the machine works the same with `--video-device /dev/video0`.
+No GPU on site? Add `--relay --relay-results instance`: the instance sends the video
+to EyePop's cloud to run the Pop and delivers the results to the receiver as before
+([Relay to the Cloud](https://docs.eyepop.ai/deploying/on-premise/relay)).
+
+Persistent streams cannot record their video, so a webhook sighting has no picture.
+Enroll people in client mode, where thumbnails exist; an unknown face from a camera
+still joins the library and its suggested groups, shown without an image.
+
+## Tuning
+
+| Setting | Where | Default | What it trades |
+|---|---|---|---|
+| `FAMILIARITY_THRESHOLD` | `.env` | `0.25` | Missed matches against false ones. On the docs' walk-by video, two people in changed clothes match their first visit at 0.61 and 0.30, and no two different people score above 0.16. Tune it on your own cameras |
+| `FACE_CONFIDENCE` | `pop.py` | `0.8` | Below it a face is often too small, blurred or turned to embed, or the back of a head |
+| `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
+| `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
+| `--interval` | `client.py watch` | none | Recognize people who stay in view, at more face-ID runs |
+| `PERSON_DETECTOR` | `pop.py` | `eyepop.person.medium` | Step down to `.small` or `.nano` for more frames per second on a busy camera |
+
+Every vector in the library must come from the same face-ID model: vectors from two
+sizes are not comparable. Re-enroll if you change `FACE_ID`.
+
+## Limits
+
+This is a reference design, not a hosted service. The UI has no login and listens on
+localhost only. SQLite suits one site's library, not many concurrent writers.
 
 ## License
 
-MIT — see `LICENSE`.
+MIT. See `LICENSE`.

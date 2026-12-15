@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Face Familiarity</title>
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{font:13px system-ui,sans-serif;background:#111;color:#ddd;height:100vh;display:grid;grid-template:auto 1fr/200px 1fr 300px}
+  header{grid-column:1/-1;display:flex;gap:10px;align-items:center;padding:10px 16px;background:#1a1a1a;border-bottom:1px solid #2a2a2a}
+  header h1{font-size:16px;margin-right:auto}
+  aside,main,section{overflow-y:auto;padding:12px}
+  aside{border-right:1px solid #222}
+  section{border-left:1px solid #222}
+  h2{font-size:12px;color:#888;font-weight:500;margin:4px 0 8px;text-transform:uppercase}
+  button,input{font:inherit;color:#ddd;background:#222;border:1px solid #3a3a3a;border-radius:6px;padding:6px 10px}
+  button{cursor:pointer} button:hover{background:#2c2c2c}
+  .person{padding:7px 8px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
+  .person:hover{background:#1c1c1c} .person.active{background:#1d3a5f}
+  .person span{color:#777}
+  #toolbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+  .face{position:relative;border:2px solid transparent;border-radius:8px;overflow:hidden;background:#1a1a1a;cursor:pointer}
+  .face.selected{border-color:#3b82f6}
+  .face img,.face .noimg{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+  .face .noimg{display:flex;align-items:center;justify-content:center;color:#555;font-size:11px;text-align:center}
+  .face .meta{font-size:10px;color:#888;padding:3px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .group{border:1px solid #262626;border-radius:8px;padding:8px;margin-bottom:10px}
+  .group .grid{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}
+  .sighting{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #1e1e1e}
+  .sighting img,.sighting .noimg{width:40px;height:40px;border-radius:4px;object-fit:cover;background:#1a1a1a;flex-shrink:0}
+  .sighting b.unknown{color:#f59e0b} .sighting small{color:#777;display:block}
+  #streams div,#enrolling div{color:#888;font-size:12px;padding:2px 0}
+  .empty{color:#555;padding:20px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Face Familiarity</h1>
+  <input type="file" id="files" multiple accept="image/*,video/*">
+  <button onclick="enrollFiles()">Enroll</button>
+</header>
+
+<aside>
+  <h2>People</h2>
+  <div id="people"></div>
+</aside>
+
+<main>
+  <div id="toolbar">
+    <input id="name" list="names" placeholder="Name">
+    <datalist id="names"></datalist>
+    <button onclick="assign(nameInput.value)">Label selected</button>
+    <button onclick="assign(null)">Unlabel</button>
+    <span style="margin-left:auto">Group alike, above</span>
+    <input id="group-threshold" type="number" step="0.05" min="0" max="1" style="width:70px">
+    <button onclick="showGroups()">Suggest groups</button>
+  </div>
+  <div id="faces"></div>
+</main>
+
+<section>
+  <h2>Streams</h2><div id="streams"></div>
+  <h2 style="margin-top:12px">Enrolling</h2><div id="enrolling"></div>
+  <h2 style="margin-top:12px">Sightings</h2><div id="sightings"></div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const nameInput = $('name');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const get = async url => (await fetch(url)).json();
+const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+const image = (thumbnail, cls = '') => thumbnail
+  ? `<img class="${cls}" src="/thumbnail/${esc(thumbnail)}" loading="lazy">`
+  : `<div class="noimg ${cls}">from a camera:<br>no image</div>`;
+
+let person = null;          // the person shown, null: unlabeled faces
+let selected = new Set();
+
+async function loadPeople() {
+  const people = await get('/api/people');
+  const row = (id, name, count) =>
+    `<div class="person ${person === id ? 'active' : ''}" onclick="showPerson(${id})">${esc(name)}<span>${count}</span></div>`;
+  $('people').innerHTML = row(null, 'Unlabeled', '') + people.map(p => row(p.id, p.name, p.faces)).join('');
+  $('names').innerHTML = people.map(p => `<option value="${esc(p.name)}">`).join('');
+}
+
+const faceCard = f => `<div class="face ${selected.has(f.id) ? 'selected' : ''}" data-id="${f.id}" onclick="toggle(${f.id}, this)">
+  ${image(f.thumbnail)}<div class="meta">${esc(f.source)} @ ${f.seconds.toFixed(1)}s</div></div>`;
+
+async function showPerson(id) {
+  person = id; selected.clear();
+  const faces = await get('/api/faces' + (id === null ? '' : `?person=${id}`));
+  $('faces').innerHTML = faces.length ? `<div class="grid">${faces.map(faceCard).join('')}</div>`
+                                      : '<div class="empty">No faces here. Enroll photos or videos above.</div>';
+  loadPeople();
+}
+
+async function showGroups() {
+  person = null; selected.clear();
+  const [groups, faces] = await Promise.all([get(`/api/groups?threshold=${$('group-threshold').value}`), get('/api/faces')]);
+  const byId = Object.fromEntries(faces.map(f => [f.id, f]));
+  $('faces').innerHTML = groups.length ? groups.map(ids => `<div class="group">
+      <button onclick='selectAll(${JSON.stringify(ids)})'>Select these ${ids.length}</button>
+      <div class="grid" style="margin-top:6px">${ids.map(id => faceCard(byId[id])).join('')}</div></div>`).join('')
+    : '<div class="empty">No unlabeled faces alike enough to group.</div>';
+}
+
+function toggle(id, card) {
+  selected.has(id) ? selected.delete(id) : selected.add(id);
+  card.classList.toggle('selected');
+}
+
+function selectAll(ids) {
+  ids.forEach(id => selected.add(id));
+  document.querySelectorAll('.face').forEach(c => c.classList.toggle('selected', selected.has(+c.dataset.id)));
+}
+
+async function assign(name) {
+  if (!selected.size || (name !== null && !name.trim())) return;
+  await post('/api/assign', {face_ids: [...selected], name});
+  showPerson(person);
+}
+
+async function enrollFiles() {
+  for (const file of $('files').files) {
+    const data = btoa(new Uint8Array(await file.arrayBuffer()).reduce((s, b) => s + String.fromCharCode(b), ''));
+    await post('/api/enroll', {filename: file.name, data});
+  }
+  $('files').value = '';
+}
+
+async function poll() {
+  const status = await get('/api/status');
+  if (!$('group-threshold').value) $('group-threshold').value = status.threshold;
+  $('streams').innerHTML = Object.entries(status.streams).map(([s, st]) => `<div>${esc(s)}: ${esc(st)}</div>`).join('')
+    || '<div>No stream has reported yet.</div>';
+  $('enrolling').innerHTML = Object.entries(status.enrolling).map(([f, st]) => `<div>${esc(f)}: ${esc(st)}</div>`).join('')
+    || '<div>Nothing yet.</div>';
+  $('sightings').innerHTML = status.sightings.map(s => `<div class="sighting">${image(s.thumbnail)}
+      <div><b class="${s.person_id ? '' : 'unknown'}">${esc(s.name)}</b> ${s.similarity.toFixed(2)}
+      <small>${esc(s.source)} · person #${s.track_id ?? '-'} · ${new Date(s.seen_at * 1000).toLocaleTimeString()}</small></div></div>`).join('')
+    || '<div class="empty">No one has walked by yet.</div>';
+}
+
+showPerson(null);
+poll(); setInterval(poll, 3000);
+</script>
+</body>
+</html>

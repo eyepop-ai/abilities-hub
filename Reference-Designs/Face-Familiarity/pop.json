@@ -1,0 +1,53 @@
+{
+  "components": [
+    {
+      "type": "inference",
+      "forward": {
+        "operator": {
+          "type": "crop",
+          "crop": {}
+        },
+        "targets": [
+          {
+            "type": "tracking",
+            "forward": {
+              "operator": {
+                "type": "select_crop",
+                "select": {
+                  "mode": "most_relevant",
+                  "relevancyModel": "eyepop.person.face.short-range:latest",
+                  "minTrackLengthSeconds": 2.0
+                }
+              },
+              "targets": [
+                {
+                  "type": "inference",
+                  "forward": {
+                    "operator": {
+                      "type": "crop",
+                      "crop": {
+                        "boxPadding": 1.25,
+                        "orientationTargetAngle": -90.0
+                      }
+                    },
+                    "targets": [
+                      {
+                        "type": "inference",
+                        "ability": "eyepop.face-id.large:latest"
+                      }
+                    ]
+                  },
+                  "ability": "eyepop.person.face.short-range:latest",
+                  "confidenceThreshold": 0.8,
+                  "topK": 1
+                }
+              ]
+            },
+            "reidModel": "eyepop.person.reid:latest"
+          }
+        ]
+      },
+      "ability": "eyepop.person.medium:latest"
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+"""On-premise mode: the webhook that an instance's persistent streams deliver to.
+
+The instance runs the Pop on its cameras around the clock and POSTs each event to
+this receiver (https://docs.eyepop.ai/platform/outputs). Nothing here holds a
+connection to EyePop or sees a frame; only `prediction.selected` events matter, one
+per person who walked by, carrying their face-ID vector.
+
+    eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \\
+      --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
+
+Started by server.py on WEBHOOK_PORT when WEBHOOK_TOKEN is set. It listens on every
+interface, since the instance's container reaches it by the machine's LAN address,
+and refuses any request without the token.
+"""
+import hmac
+import json
+import os
+import threading
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import library
+from faces import faces_in
+from recognize import describe, recognize
+
+WEBHOOK_PORT = int(os.getenv("WEBHOOK_PORT", "9099"))
+WEBHOOK_TOKEN = os.getenv("WEBHOOK_TOKEN", "")
+
+STREAM_STATUS: dict[str, str] = {}  # stream -> its last status, for the UI
+
+
+def handle(conn, event: dict) -> None:
+    """One `eyepop.agent_event.v1` event. Delivery is at least once and retried, so
+    an event seen before is skipped."""
+    if library.delivered(conn, event["event_id"]):
+        return
+    stream = event.get("stream_id") or event.get("source_id") or "webhook"
+    if event["event_type"] == "stream.status_changed":
+        STREAM_STATUS[stream] = event.get("status", "?")
+        print(f"[{stream}] {STREAM_STATUS[stream]}")
+    elif event["event_type"] == "prediction.selected":
+        for face in faces_in(event["content"]):
+            print(f"[{stream}] {describe(face, recognize(conn, face, stream))}")
+    library.mark_delivered(conn, event["event_id"])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {WEBHOOK_TOKEN}"):
+            return self._answer(401)  # any 4xx but 408/429 tells the instance to drop it, not retry
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            with closing(library.connect()) as conn:
+                for event in body if isinstance(body, list) else [body]:  # a batched output sends an array
+                    handle(conn, event)
+        except (ValueError, KeyError):
+            return self._answer(400)
+        except Exception:
+            return self._answer(500)  # retried by the instance, with back-off
+        self._answer(204)
+
+    def _answer(self, code: int):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def start() -> None:
+    server = ThreadingHTTPServer(("0.0.0.0", WEBHOOK_PORT), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"Webhook receiver on port {WEBHOOK_PORT}, for persistent streams' outputs")
