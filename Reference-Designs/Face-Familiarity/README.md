@@ -8,14 +8,14 @@ frame that shows their face best. It is the
 [Best Face-ID Vector from Walk-Bys](https://docs.eyepop.ai/platform/temporal-context/example-face-id-from-walk-bys)
 example, grown into an application with two ways to deploy it:
 
-| | **Client mode** (`client.py`) | **On-premise mode** (`receiver.py`) |
+| | **Client mode** (`client.py`, `camera.py`) | **On-premise mode** (`receiver.py`) |
 |---|---|---|
 | Where the Pop runs | EyePop's cloud | An [on-premise instance](https://docs.eyepop.ai/deploying/on-premise) next to the cameras |
 | Who holds the source | This app, as long as it runs | The instance, as a [persistent stream](https://docs.eyepop.ai/deploying/on-premise/streams), restarted on failure and reboot |
 | How results arrive | Over the SDK connection | POSTed to a [webhook](https://docs.eyepop.ai/platform/outputs), only `prediction.selected` |
 | Video leaves the site | Yes | No |
-| Cameras it can read | Only ones reachable from the internet: EyePop's cloud fetches the URL | Any camera on the site's network |
-| Face thumbnails | Yes, for files | No: webhooks carry vectors, not frames |
+| Cameras it can read | `client.py`: ones reachable from the internet, which EyePop's cloud fetches. `camera.py`: any camera this machine can reach, relayed | Any camera on the site's network |
+| Face thumbnails | Yes, for files and relayed cameras | No: webhooks carry vectors, not frames |
 | Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
 Either way, the predictions end up in the same place: `recognize.py` matches each
@@ -31,6 +31,8 @@ face against the library and records the sighting.
 **Client mode.** `client.py` holds the SDK connection to EyePop's cloud for as long as
 it runs. It sends the Pop and the media; EyePop sends back one selected prediction per
 person. A local file also gives the face thumbnail, cut from the selected frame.
+`camera.py` does the same for a camera on your network: it reads the camera, uploads
+its video, and cuts each thumbnail from the video it uploaded.
 
 ```mermaid
 flowchart LR
@@ -39,6 +41,8 @@ flowchart LR
     browser["Browser"]
     server["server.py<br/>library UI, localhost:8080"]
     client["client.py<br/>EyePop SDK"]
+    relay["camera.py<br/>RTSP relay + stream tap"]
+    lancam["RTSP camera<br/>on your network"]
     recognize["recognize.py<br/>enroll / recognize"]
     library[("library.py<br/>SQLite + thumbnails")]
   end
@@ -52,6 +56,10 @@ flowchart LR
   server -- "same SDK path" --> client
   client -- "Pop + media" --> worker
   camera -. "fetched by the worker<br/>(load_from)" .-> worker
+  lancam -- "read locally" --> relay
+  relay -- "Pop + live MPEG-TS" --> worker
+  worker -- "prediction.selected,<br/>prediction.tracked" --> relay
+  relay -- "faces_in(), thumbnail<br/>from the uploaded video" --> recognize
   worker -- "prediction.selected<br/>one per person" --> client
   client -- "faces_in()" --> recognize
   files -. "selected frame:<br/>thumbnail" .-> recognize
@@ -121,15 +129,27 @@ Matching (`library.py`) is nearest neighbor: a face is as familiar as its best c
 | `library.py` | SQLite: people, enrolled faces, sightings; matching and grouping |
 | `recognize.py` | `enroll()` and `recognize()`, which every transport calls |
 | `client.py` | Client mode: the SDK runs the Pop and streams the selections back |
+| `camera.py` | Client mode for a camera on your network: relays it to the cloud, reports its state to the UI |
+| `stream_tap.py` | Keeps the last 30 s of the video `camera.py` uploads, to cut face thumbnails and snapshots from |
 | `receiver.py` | On-premise mode: the webhook receiver for persistent streams |
 | `server.py`, `static/index.html` | The library UI, which also starts the receiver |
 
 ## Set up
 
 ```bash
-python3 -m pip install -r requirements.txt
+python3 -m pip install -r requirements.txt   # Python 3.12 or later
 cp .env.example .env      # set EYEPOP_API_KEY
 python3 server.py         # http://localhost:8080
+```
+
+`.env` does not override variables already in your environment: an `EYEPOP_API_KEY`
+exported by your shell wins over the one in `.env`.
+
+The docs' walk-by video, used in the examples below, is in the Python SDK repository:
+
+```bash
+mkdir -p media && curl -L -o media/office_walk_by.mp4 \
+  https://github.com/eyepop-ai/eyepop-sdk-python/raw/main/examples/temporal_context/media/office_walk_by.mp4
 ```
 
 ## 1. Enroll and label people
@@ -143,6 +163,11 @@ one face, from their best frame; each person in a photo gives one. In the UI, se
 the unlabeled faces of one person and **Label selected** with their name.
 **Suggest groups** gathers alike faces so you can label a person's faces at once.
 
+An unknown face in **Sightings** has an **Enroll** button: give it a name, or none to
+add it to the unlabeled faces. It works for any unknown sighting, including faces too
+small or blurred to be enrolled automatically, since each sighting keeps its face-ID
+vector. The other sightings of the same track from the last 5 minutes take the name too.
+
 ## 2a. Recognize: client mode
 
 ```bash
@@ -151,7 +176,7 @@ python3 client.py watch rtsps://camera.example.com/stream1
 ```
 
 EyePop's cloud fetches a camera URL itself, so the camera must be reachable from the
-internet. A camera on a private network needs on-premise mode.
+internet. For a camera on your own network, use `camera.py` below.
 
 On the docs' walk-by video, with the first visit of each person enrolled from the same
 video (hence 1.00), the two people who come back in other clothes are recognized:
@@ -170,6 +195,28 @@ video (hence 1.00), the two people who come back in other clothes are recognized
 The client asks only for `prediction.selected` events, so it receives one message per
 person instead of one per frame. It runs as long as the client does: when it stops,
 the camera stops being watched.
+
+### A camera on your network
+
+```bash
+python3 camera.py "rtsp://user:pass@192.168.1.20:554/stream1" --label door --interval 5
+```
+
+The SDK's RTSP relay reads the camera on this machine and uploads its video to EyePop's
+cloud as it is recorded, so the cloud never has to reach the camera and no on-premise
+instance is needed. The video does leave the site. The camera is retried when it drops,
+and the sightings are recorded under the label, never the URL, which can hold a password.
+
+The cloud returns no pictures, only the selected frame's timestamp, the face's box and its
+vector. `stream_tap.py` keeps the last 30 s of the uploaded video, compressed, and decodes
+just the selected frame to cut the thumbnail from. The cloud can answer before that frame
+has been parsed here, so the tap waits up to 5 s for it, and saves no thumbnail rather
+than one from the wrong moment.
+
+In the UI, **Streams** shows each camera: a snapshot every 10 s, whether it is
+watching (red once it stops reporting for 15 s), frames sent and dropped, and how many
+people are in view. The runner also asks for `prediction.tracked` events, which start
+and end each track, so a sighting of someone still in view has a pulsing green dot.
 
 ## 2b. Recognize: on-premise mode
 
@@ -219,7 +266,7 @@ still joins the library and its suggested groups, shown without an image.
 | `FACE_CONFIDENCE` | `pop.py` | `0.8` | Below it a face is often too small, blurred or turned to embed, or the back of a head |
 | `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
 | `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
-| `--interval` | `client.py watch` | none | Recognize people who stay in view, at more face-ID runs |
+| `--interval` | `client.py watch`, `camera.py` | none | Recognize people who stay in view, at more face-ID runs |
 | `PERSON_DETECTOR` | `pop.py` | `eyepop.person.medium` | Step down to `.small` or `.nano` for more frames per second on a busy camera |
 
 Every vector in the library must come from the same face-ID model: vectors from two

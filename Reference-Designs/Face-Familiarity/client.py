@@ -8,9 +8,9 @@
 Video runs the temporal-context Pop (pop.py): EyePop tracks every person on every
 frame and returns one selected prediction per person, so this client only asks for
 `prediction.selected` and handles a handful of events instead of every frame.
-A camera must be reachable from the internet: EyePop's cloud fetches its URL. For
-cameras on a private network, or that should run unattended, see the on-premise
-mode in README.md.
+A camera must be reachable from the internet: EyePop's cloud fetches its URL. For a
+camera on your own network, camera.py relays it to the cloud from this machine; for
+cameras that should run unattended, see the on-premise mode in README.md.
 """
 import argparse
 import mimetypes

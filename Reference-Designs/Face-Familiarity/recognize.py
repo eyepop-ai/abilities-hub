@@ -3,10 +3,11 @@
 `enroll` adds a face to the library for a person to label. `recognize` matches a
 walk-by against the library and records the sighting; an unknown face with a clear
 view is enrolled as well, unlabeled, so a returning stranger can be labeled later.
-The client (client.py) and the webhook receiver (server.py) both call these.
+The clients (client.py, camera.py) and the webhook receiver (server.py) all call these.
 """
 import uuid
 from pathlib import Path
+from typing import Protocol
 
 import cv2
 
@@ -14,8 +15,15 @@ import library
 from faces import Face
 
 
+class Frames(Protocol):
+    """Where a face's thumbnail is cut from: a local file (FrameReader) or the video
+    camera.py uploads (stream_tap.StreamTap)."""
+
+    def thumbnail(self, face: Face) -> str | None: ...
+
+
 class FrameReader:
-    """Face thumbnails from a local video or photo. A camera has none: by the time a
+    """Face thumbnails from a local video or photo. A camera URL has none: by the time a
     selection arrives, its frame has passed."""
 
     def __init__(self, path: str | None):
@@ -41,18 +49,22 @@ class FrameReader:
 NO_FRAMES = FrameReader(None)
 
 
-def enroll(conn, face: Face, source: str, frames: FrameReader = NO_FRAMES) -> int | None:
+def enroll(conn, face: Face, source: str, frames: Frames = NO_FRAMES,
+           thumbnail: str | None = None) -> int | None:
     if not face.enrollable:
         return None
     return library.add_face(conn, face.embedding, source=source, seconds=face.seconds,
-                            confidence=face.confidence, thumbnail=frames.thumbnail(face))
+                            confidence=face.confidence, thumbnail=thumbnail or frames.thumbnail(face))
 
 
-def recognize(conn, face: Face, source: str, frames: FrameReader = NO_FRAMES) -> library.Match:
+def recognize(conn, face: Face, source: str, frames: Frames = NO_FRAMES) -> library.Match:
+    """Match a face, enroll it if it is an unknown with a clear view, and record the
+    sighting with the face's crop, whoever it turned out to be."""
     found = library.match(conn, face.embedding)
-    face_id = enroll(conn, face, source, frames) if found.person_id is None else None
+    thumbnail = frames.thumbnail(face)
+    face_id = enroll(conn, face, source, frames, thumbnail) if found.person_id is None else None
     library.add_sighting(conn, source=source, track_id=face.track_id, seconds=face.seconds,
-                         found=found, face_id=face_id)
+                         found=found, face_id=face_id, thumbnail=thumbnail, embedding=face.embedding)
     return found
 
 

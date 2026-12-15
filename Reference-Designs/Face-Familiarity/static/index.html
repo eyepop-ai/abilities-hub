@@ -27,9 +27,26 @@
   .group{border:1px solid #262626;border-radius:8px;padding:8px;margin-bottom:10px}
   .group .grid{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}
   .sighting{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #1e1e1e}
-  .sighting img,.sighting .noimg{width:40px;height:40px;border-radius:4px;object-fit:cover;background:#1a1a1a;flex-shrink:0}
+  .sighting img,.sighting .noimg{width:56px;height:56px;border-radius:6px;object-fit:cover;background:#1a1a1a;flex-shrink:0}
+  .sighting .noimg{display:flex;align-items:center;justify-content:center;color:#444;font-size:9px;text-align:center;overflow:hidden;line-height:1.2}
+  .sighting > div:last-child{min-width:0;flex:1} .sighting small{overflow-wrap:anywhere}
+  .sighting .live{display:inline-block;width:8px;height:8px;border-radius:50%;background:#22c55e;margin-right:5px;
+    vertical-align:middle;animation:live 1.4s ease-out infinite}
+  @keyframes live{0%{box-shadow:0 0 0 0 rgba(34,197,94,.7)}70%{box-shadow:0 0 0 7px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+  .sighting .tag{font-size:10px;color:#22c55e;border:1px solid #14532d;border-radius:4px;padding:0 4px}
+  .sighting .enroll-btn{margin-top:4px;font-size:11px;padding:2px 8px}
+  .sighting .enroll-form{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
+  .sighting .enroll-form input{flex:1;min-width:90px;font-size:11px;padding:2px 6px}
+  .sighting .enroll-form button{font-size:11px;padding:2px 8px}
   .sighting b.unknown{color:#f59e0b} .sighting small{color:#777;display:block}
   #streams div,#enrolling div{color:#888;font-size:12px;padding:2px 0}
+  #streams .camera{border:1px solid #262626;border-radius:8px;padding:8px;margin-bottom:8px}
+  #streams .camera img{width:100%;border-radius:4px;display:block;margin-bottom:6px;background:#1a1a1a}
+  #streams .camera .head{color:#ddd;font-size:13px;display:flex;align-items:center;gap:6px}
+  #streams .camera .dot{width:8px;height:8px;border-radius:50%;background:#555;flex-shrink:0}
+  #streams .camera .dot.watching{background:#22c55e} #streams .camera .dot.connecting,#streams .camera .dot.reconnecting{background:#f59e0b}
+  #streams .camera .dot.stopped,#streams .camera .dot.stale{background:#ef4444}
+  #streams .camera div{padding:1px 0}
   .empty{color:#555;padding:20px 0}
 </style>
 </head>
@@ -72,7 +89,7 @@ const get = async url => (await fetch(url)).json();
 const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 const image = (thumbnail, cls = '') => thumbnail
   ? `<img class="${cls}" src="/thumbnail/${esc(thumbnail)}" loading="lazy">`
-  : `<div class="noimg ${cls}">from a camera:<br>no image</div>`;
+  : `<div class="noimg ${cls}">no image</div>`;
 
 let person = null;          // the person shown, null: unlabeled faces
 let selected = new Set();
@@ -130,17 +147,100 @@ async function enrollFiles() {
   $('files').value = '';
 }
 
+const ago = (t, now) => {
+  const s = Math.max(0, Math.round(now - t));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
+};
+
+// What camera.py last reported: a snapshot, its state, and what it has selected.
+function camera(c, now) {
+  const stale = now - c.updated_at > 15 && c.state !== 'stopped';
+  const state = stale ? 'stale' : c.state;
+  const label = stale ? `not reporting (last heard ${ago(c.updated_at, now)})` : `${c.state} for ${ago(c.state_since, now).replace(' ago', '')}`;
+  const snap = c.has_snapshot
+    ? `<img src="/camera/${encodeURIComponent(c.label)}.jpg?t=${c.snapshot_at}" alt="${esc(c.label)} snapshot">` : '';
+  const match = c.last_match
+    ? `last: ${esc(c.last_match.name)} ${Number(c.last_match.similarity).toFixed(2)}, ${ago(c.last_selection_at, now)}` : 'no one selected yet';
+  return `<div class="camera">${snap}
+    <div class="head"><span class="dot ${esc(state)}"></span><b>${esc(c.label)}</b></div>
+    <div>${esc(label)}${c.detail && !stale ? ' · ' + esc(c.detail) : ''}</div>
+    <div>${esc(c.mode)}${c.interval_s ? ` · every ${c.interval_s}s` : ''}</div>
+    <div>${c.video_packets.toLocaleString()} frames sent${c.dropped_packets ? `, ${c.dropped_packets.toLocaleString()} dropped` : ''}${c.snapshot_at ? ` · snapshot ${ago(c.snapshot_at, now)}` : ''}</div>
+    <div>${stale ? '' : `${(c.active_tracks || []).length} in view now · `}${c.selections} selected, ${c.faces} face(s) · ${match}</div></div>`;
+}
+
 async function poll() {
   const status = await get('/api/status');
   if (!$('group-threshold').value) $('group-threshold').value = status.threshold;
-  $('streams').innerHTML = Object.entries(status.streams).map(([s, st]) => `<div>${esc(s)}: ${esc(st)}</div>`).join('')
+  $('streams').innerHTML = (status.cameras || []).map(c => camera(c, status.now)).join('')
+    + Object.entries(status.streams).map(([s, st]) => `<div>${esc(s)}: ${esc(st)}</div>`).join('')
     || '<div>No stream has reported yet.</div>';
   $('enrolling').innerHTML = Object.entries(status.enrolling).map(([f, st]) => `<div>${esc(f)}: ${esc(st)}</div>`).join('')
     || '<div>Nothing yet.</div>';
-  $('sightings').innerHTML = status.sightings.map(s => `<div class="sighting">${image(s.thumbnail)}
-      <div><b class="${s.person_id ? '' : 'unknown'}">${esc(s.name)}</b> ${s.similarity.toFixed(2)}
-      <small>${esc(s.source)} · person #${s.track_id ?? '-'} · ${new Date(s.seen_at * 1000).toLocaleTimeString()}</small></div></div>`).join('')
-    || '<div class="empty">No one has walked by yet.</div>';
+  liveSightings = findLive(status);
+  if (enrollingSighting === null) {  // an open enroll form is not redrawn under the user
+    setIfChanged('sightings', status.sightings.map(sightingRow).join('')
+      || '<div class="empty">No one has walked by yet.</div>');
+  }
+}
+
+// Redraw only on change: replacing unchanged buttons every poll swallows clicks.
+const drawn = {};
+function setIfChanged(id, html) {
+  if (drawn[id] !== html) { $(id).innerHTML = html; drawn[id] = html; }
+}
+
+let enrollingSighting = null;  // the sighting whose enroll form is open
+let liveSightings = new Set();  // sightings whose person is still in view
+
+// The newest sighting of each track a reporting camera has in view now. Track ids restart
+// when a camera reconnects, so only sightings since its session started count.
+function findLive(status) {
+  const live = new Set(), seen = new Set();
+  const cameras = (status.cameras || []).filter(c => c.state === 'watching' && status.now - c.updated_at <= 15);
+  for (const s of status.sightings) {  // newest first
+    const c = cameras.find(c => c.label === s.source);
+    if (!c || s.track_id == null || s.seen_at < (c.session_started_at || 0)) continue;
+    const key = `${s.source}#${s.track_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if ((c.active_tracks || []).includes(s.track_id)) live.add(s.id);
+  }
+  return live;
+}
+
+function sightingRow(s) {
+  const score = s.enrolled ? '<span class="tag">enrolled</span>' : s.similarity.toFixed(2);
+  const canEnroll = s.enrollable && (!s.person_id || s.enrolled);
+  const action = !canEnroll ? ''
+    : enrollingSighting === s.id
+      ? `<form class="enroll-form" onsubmit="enrollSighting(event, ${s.id})">
+           <input name="name" list="names" placeholder="Name (blank: unlabeled)" autofocus>
+           <button>Save</button><button type="button" onclick="closeEnroll()">Cancel</button></form>`
+      : `<button class="enroll-btn" onclick="openEnroll(${s.id})">${s.enrolled ? 'Rename' : 'Enroll'}</button>`;
+  return `<div class="sighting">${image(s.thumbnail)}
+    <div>${liveSightings.has(s.id) ? '<span class="live" title="In view now"></span>' : ''}<b class="${s.person_id ? '' : 'unknown'}">${esc(s.name)}</b> ${score}
+    <small>${esc(s.source)} · person #${s.track_id ?? '-'} · ${new Date(s.seen_at * 1000).toLocaleTimeString()}</small>
+    ${action}</div></div>`;
+}
+
+function openEnroll(id) { enrollingSighting = id; redrawSightings(); }
+function closeEnroll() { enrollingSighting = null; poll(); }
+
+async function redrawSightings() {
+  const status = await get('/api/status');
+  setIfChanged('sightings', status.sightings.map(sightingRow).join(''));
+  $('sightings').querySelector('.enroll-form input')?.focus();
+}
+
+async function enrollSighting(event, id) {
+  event.preventDefault();
+  const name = event.target.name.value.trim();
+  const response = await post('/api/sightings/enroll', {sighting_id: id, name});
+  if (!response.ok) { alert((await response.json()).error || 'Could not enroll this sighting'); return; }
+  enrollingSighting = null;
+  showPerson(person);
+  poll();
 }
 
 showPerson(null);
