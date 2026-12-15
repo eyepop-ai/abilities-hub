@@ -163,5 +163,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     if receiver.WEBHOOK_TOKEN:
         receiver.start()
+    else:
+        print("Webhook receiver off: set WEBHOOK_TOKEN in .env to receive an instance's streams")
     print(f"Open http://localhost:{PORT}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
