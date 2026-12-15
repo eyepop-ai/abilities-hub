@@ -123,7 +123,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(watch_config())
             elif url.path == "/api/eyepop-token":
                 self._json({"access_token": eyepop_token()})
-            elif m := re.fullmatch(r"/thumbnail/([0-9a-f]+\.jpg)", url.path):
+            # Any plain file name in the thumbnail folder: no "/" so it cannot leave it, and
+            # names written by other tools (e.g. "<video>_<seconds>s_<hash>.jpg") are served too.
+            elif m := re.fullmatch(r"/thumbnail/([\w.-]+\.jpg)", url.path, re.ASCII):
                 path = library.THUMBNAIL_DIR / m[1]
                 self._send(200, path.read_bytes(), "image/jpeg") if path.exists() else self._json({}, 404)
             elif url.path == "/api/people":
