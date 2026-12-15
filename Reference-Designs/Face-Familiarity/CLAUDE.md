@@ -14,12 +14,11 @@ README.md is the design. Notes on keeping it right:
   for on-premise streams. The docs' example has no interval; the threshold below was checked
   without one, so re-check it on interval selections.
 - Every vector in a library comes from one face-ID model. Changing `FACE_ID` means re-enrolling.
-- The face-ID crop keeps the docs' `boxPadding=1.25`: without it, on the walk-by video, Sam's
-  return visit scored 0.10 against his first, below two strangers' 0.17. Thumbnails, which no
-  model sees, show the unpadded face box (`recognize.pixels`); the UI fits it with
-  `object-fit: contain`.
-- `FAMILIARITY_THRESHOLD` (0.25) was checked on the docs' walk-by video (return visits 0.61 and
-  0.30, different people at most 0.12) without an interval: re-check it whenever the Pop changes.
+- The face-ID crop has no `boxPadding`, as the docs' example has none since eyepop-docs-external#150,
+  and thumbnails show the same box (`recognize.pixels`); the UI fits it with `object-fit: contain`.
+- `FAMILIARITY_THRESHOLD` (0.25), on the docs' walk-by video with the unpadded crop: Alex's return
+  visit 0.43, Sam's at most 0.15, two different people up to 0.17 (padded it was 0.61 and 0.30, at
+  most 0.16). Re-check it whenever the Pop changes.
 - Thumbnails come from a `recognize.Frames`: a local file (`FileFrames`), a recording read by
   `mediaId` at the selected frame's timestamp (`RecordedFrames`: the cloud through the Python
   SDK, the instance by `instance_frames`), or a crop `/watch` already read (`GivenFrame`). A

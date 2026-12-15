@@ -64,7 +64,7 @@ person.medium ──crop──▶ tracking (reid) ──select_crop──▶ fac
 
 * `eyepop.person.medium:latest` finds people; `tracking` with `eyepop.person.reid:latest` keeps each person's `trackId` when paths cross.
 * `select_crop` with `eyepop.person.face.short-range:latest` as the **relevancy model** picks the frame where the face is seen best. A person whose face is never found is never selected. Tracks shorter than 2 s are fragments and are skipped.
-* On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the face's box, padded as in the docs (`boxPadding=1.25`), is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it. Without the padding, a person who came back in other clothes scored 0.10 against their first visit, below two strangers' 0.17. Thumbnails show the face's box unpadded.
+* On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the face's box, as the detector boxed it and with no padding, is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it. Thumbnails show the same box.
 * `intervalSeconds` is 2: a person is first selected 2 s into their track, then at most every 2 s, and only when a better face turned up since, so they are recognized while still in view, on `/watch` and on a camera. The docs' walk-by example leaves it out, selecting each person once, when they leave; `client.py watch --interval 0` does that, and `SELECT_INTERVAL_SECONDS = None` in `pop.py` makes it the default everywhere.
 
 A still photo never starts a track, so photos run `PHOTO_POP`: the same face-ID stages on every person, no tracking.
@@ -122,18 +122,24 @@ EyePop's cloud fetches a camera URL itself, so the camera must be reachable from
 internet. A camera on a private network needs on-premise mode.
 
 On the docs' walk-by video, with the first visit of each person enrolled from the same
-video (hence 1.00), the two people who come back in other clothes are recognized:
+video and labeled (hence 1.00), the first person who comes back in other clothes is
+recognized, and the second is not:
 
 ```
+   18.42s  person #2    unknown              similarity 0.17
    20.38s  person #2    Ana                  similarity 1.00
    23.42s  person #3    Alex                 similarity 1.00
    34.67s  person #4    Sam                  similarity 1.00
-   48.04s  person #7    Bo                   similarity 1.00
-   52.92s  person #6    Cy                   similarity 1.00
-   57.17s  person #5    Alex                 similarity 0.61
-   81.21s  person #10   Di                   similarity 1.00
-   86.75s  person #9    Sam                  similarity 0.30
+   ...
+   57.17s  person #5    Alex                 similarity 0.43
+   86.21s  person #9    unknown              similarity 0.15
+   86.75s  person #9    unknown              similarity 0.10
 ```
+
+Sam, back at 86 s, scores at most 0.15 against his first visit, as low as two different
+people score, and a person's selection can score low even against their own face a
+moment later (Ana at 18.42 s, 0.17). Recognition across a change of view and clothes is
+the hard case; tune `FAMILIARITY_THRESHOLD` on your own cameras.
 
 The client asks only for `prediction.selected` events, so it receives a few messages per
 person instead of one per frame. It runs as long as the client does: when it stops,
@@ -208,7 +214,7 @@ To watch a browser's webcam on the instance instead of EyePop's cloud, set
 
 | Setting | Where | Default | What it trades |
 |---|---|---|---|
-| `FAMILIARITY_THRESHOLD` | `.env` | `0.25` | Missed matches against false ones. On the docs' walk-by video, two people in changed clothes match their first visit at 0.61 and 0.30, and no two different people score above 0.16. Tune it on your own cameras |
+| `FAMILIARITY_THRESHOLD` | `.env` | `0.25` | Missed matches against false ones. On the docs' walk-by video, of the two people in changed clothes one matches their first visit at 0.43 and the other at most 0.15, while two different people reach 0.17. Tune it on your own cameras |
 | `FACE_CONFIDENCE` | `pop.py` | `0.8` | Below it a face is often too small, blurred or turned to embed, or the back of a head |
 | `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
 | `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
