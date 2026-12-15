@@ -38,9 +38,10 @@ def face_id_stages(confidence: float = FACE_CONFIDENCE) -> list[InferenceCompone
         ability=FACE_DETECTOR,
         confidenceThreshold=confidence,
         topK=1,
-        # The face is embedded as the detector boxed it, without the docs' boxPadding=1.25:
-        # the vectors differ from the docs', so a library enrolled with padding must be re-enrolled.
         forward=CropForward(
+            # Context around the face embeds better: on the docs' walk-by video, without it a
+            # return visit scored 0.10 against its first visit, below two strangers' 0.17 (0.30 with it).
+            boxPadding=1.25,
             orientationTargetAngle=-90,  # rotate upright along the eye line
             targets=[InferenceComponent(ability=FACE_ID)],
         ),
