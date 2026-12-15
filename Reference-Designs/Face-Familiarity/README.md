@@ -180,11 +180,25 @@ connection to EyePop.
 
    It is not needed to get going: get the rest of this setup working first, with a camera's sightings in the UI, and come back to it. On CUDA it takes long, minutes per model on a desktop GPU and around 8 minutes per model on a Jetson Orin, but only once: the compiled models are kept and reused by every later start, until the Pop changes. The instance keeps serving while it compiles, so it can be done any time later, when you want more throughput.
 
-2. Give the receiver a token in `.env` and restart `server.py`. It listens on port 9099 on every interface, since the instance's container reaches it by the machine's address, and refuses requests without the token:
+2. Start the webhook receiver. It runs inside `server.py`, beside the UI, and starts only when it has a token. Set one in `.env`:
 
    ```bash
-   WEBHOOK_TOKEN=a-long-random-string
+   WEBHOOK_TOKEN=a-long-random-string   # e.g. from: openssl rand -hex 24
    ```
+
+   Then start `server.py`, or stop and start it again if it already runs:
+
+   ```bash
+   python3 server.py
+   ```
+
+   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it by the machine's address, and refuses a request without the token. Check that it answers on the address the instance will use; a 401 means it runs and wants the token:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://192.168.1.50:9099/eyepop   # 401
+   ```
+
+   A firewall on the machine must let the instance's container reach port 9099.
 
 3. Start a stream per camera, named for where it is, with an output to the receiver. Use the machine's LAN address, not `127.0.0.1`, which is the container itself. The token is read from an environment variable, so it never lands in your shell history:
 
