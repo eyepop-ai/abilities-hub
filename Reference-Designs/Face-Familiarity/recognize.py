@@ -19,6 +19,9 @@ from faces import Face
 
 INSTANCE_URL = os.getenv("INSTANCE_URL", "http://127.0.0.1:8080").rstrip("/")
 THUMBNAIL_WIDTH = 320
+# A selection can arrive before the media cache holds its frame; a read waits up to this
+# long for it (the most the media cache allows) instead of answering 425 Too Early.
+FRAME_WAIT_MS = 10_000
 
 
 def padded(box: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
@@ -78,7 +81,8 @@ def instance_frames(media_id: str) -> RecordedFrames:
     """A recording on the on-premise instance on this machine, which answers a local
     request without credentials."""
     def read(timestamp_ns: int, bbox: tuple[int, int, int, int]) -> bytes:
-        query = urlencode({"timestamp": timestamp_ns, "bbox": ",".join(map(str, bbox)), "maxWidth": THUMBNAIL_WIDTH})
+        query = urlencode({"timestamp": timestamp_ns, "bbox": ",".join(map(str, bbox)), "maxWidth": THUMBNAIL_WIDTH,
+                       "wait": FRAME_WAIT_MS})
         with urlopen(f"{INSTANCE_URL}/media/{quote(media_id, safe='')}/frame?{query}", timeout=15) as answer:
             return answer.read()
     return RecordedFrames(read)

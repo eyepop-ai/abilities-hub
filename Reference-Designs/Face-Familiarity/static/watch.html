@@ -34,7 +34,7 @@
 </main>
 <section>
   <h2>Selected here</h2>
-  <div id="sightings"><div class="empty">One line per person, once they leave the view.</div></div>
+  <div id="sightings"><div class="empty">A line each time a person's face is selected.</div></div>
 </section>
 
 <script src="/eyepop.min.js"></script>
@@ -63,13 +63,24 @@ async function start() {
     $('status').textContent = `Connecting to ${config.mode === 'instance' ? 'the instance' : "EyePop's cloud"}…`;
     endpoint = await connect();
     // Recording the webcam lets each selection's face be read back by its timestamp,
-    // long after the live frame has passed.
-    results = await endpoint.process({ source: { mediaStream: stream }, mediaCacheSeconds: config.mediaCacheSeconds ?? undefined });
-    $('status').textContent = 'Watching';
-    $('stop').disabled = false;
-    for await (const prediction of results) {
-      if (prediction.selected) onSelected(prediction).catch(e => console.warn('selected', e));
-      else draw(prediction);
+    // long after the live frame has passed. EyePop refuses it where it has no media
+    // cache; the webcam then runs again unrecorded, and sightings have no picture.
+    let record = config.mediaCacheSeconds;
+    for (;;) {
+      results = await endpoint.process({ source: { mediaStream: stream }, mediaCacheSeconds: record ?? undefined });
+      $('status').textContent = record ? 'Watching' : 'Watching, not recorded: no thumbnails';
+      $('stop').disabled = false;
+      try {
+        for await (const prediction of results) {
+          if (prediction.selected) onSelected(prediction).catch(e => console.warn('selected', e));
+          else draw(prediction);
+        }
+        break;
+      } catch (e) {
+        if (!record || !refusedRecording(e)) throw e;
+        console.warn('not recorded, so no thumbnails:', e.detail || e.message);
+        record = null;
+      }
     }
     $('status').textContent = 'Stopped';
   } catch (e) {
@@ -77,6 +88,11 @@ async function start() {
   } finally {
     await stop();
   }
+}
+
+// EyePop's refusal to record the source, as from a pipeline API without a media cache.
+function refusedRecording(e) {
+  return e?.name === 'PipelineCommandError' && /mediaCacheSeconds/.test(`${e.detail} ${e.message}`);
 }
 
 async function stop() {
@@ -97,7 +113,7 @@ async function thumbnail(prediction) {
   const box = { x: Math.max(0, face.x - face.width / 4), y: Math.max(0, face.y - face.height / 4),
                 width: face.width * 1.5, height: face.height * 1.5 };
   try {
-    const jpeg = await results.mediaFrame(prediction, box, { maxWidth: 320 });
+    const jpeg = await results.mediaFrame(prediction, box, { maxWidth: 320, waitMs: 10000 });
     let binary = '';
     for (let i = 0; i < jpeg.length; i += 0x8000) binary += String.fromCharCode(...jpeg.subarray(i, i + 0x8000));
     return btoa(binary);

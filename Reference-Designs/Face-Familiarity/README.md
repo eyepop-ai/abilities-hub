@@ -3,8 +3,8 @@
 Recognize the people who walk past a camera against a library of people you have
 labeled, and notice strangers who come back. Built on EyePop's
 [temporal context](https://docs.eyepop.ai/platform/temporal-context): people are
-tracked on every frame, and a face-ID vector is computed **once per person**, from the
-frame that shows their face best. It is the
+tracked on every frame, and a face-ID vector is computed only from the frames that show
+a person's face best: at most every 2 s while they are in view, not on every frame. It is the
 [Best Face-ID Vector from Walk-Bys](https://docs.eyepop.ai/platform/temporal-context/example-face-id-from-walk-bys)
 example, grown into an application with two ways to deploy it:
 
@@ -16,7 +16,7 @@ example, grown into an application with two ways to deploy it:
 | Video leaves the site | Yes | No |
 | Cameras it can read | Only ones reachable from the internet: EyePop's cloud fetches the URL | Any camera on the site's network |
 | A webcam in the browser (`/watch`) | Streamed to EyePop's cloud over WebRTC | Streamed to the instance over WebRTC |
-| Face thumbnails | From the file; from a camera or webcam when it is recorded (`MEDIA_CACHE_SECONDS`) | From the stream's recording in the instance's media cache |
+| Face thumbnails | From the file; from a camera or webcam's recording, where EyePop records (`MEDIA_CACHE_SECONDS`) | From the stream's recording in the instance's media cache |
 | Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
 Every mode ends in the same place: `recognize.py` matches each face against the
@@ -57,7 +57,7 @@ to run the Pop instead, and the results come back through the same webhook.
 
 ```
 person.medium ──crop──▶ tracking (reid) ──select_crop──▶ face.short-range ──crop──▶ face-id.large
- every frame             every frame      once per person   conf ≥ 0.8, top 1    aligned    512 floats
+ every frame             every frame      ≤ every 2 s each  conf ≥ 0.8, top 1    aligned    512 floats
 ```
 
 `pop.py` defines it, with the docs' settings:
@@ -65,7 +65,7 @@ person.medium ──crop──▶ tracking (reid) ──select_crop──▶ fac
 * `eyepop.person.medium:latest` finds people; `tracking` with `eyepop.person.reid:latest` keeps each person's `trackId` when paths cross.
 * `select_crop` with `eyepop.person.face.short-range:latest` as the **relevancy model** picks the frame where the face is seen best. A person whose face is never found is never selected. Tracks shorter than 2 s are fragments and are skipped.
 * On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the crop is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it.
-* Without an interval each person is selected once, when they leave: right for walk-bys. `client.py watch --interval 5` selects people who stay in view every 5 s instead, so they are recognized before they leave.
+* `intervalSeconds` is 2: a person is first selected 2 s into their track, then at most every 2 s, and only when a better face turned up since, so they are recognized while still in view, on `/watch` and on a camera. The docs' walk-by example leaves it out, selecting each person once, when they leave; `client.py watch --interval 0` does that, and `SELECT_INTERVAL_SECONDS = None` in `pop.py` makes it the default everywhere.
 
 A still photo never starts a track, so photos run `PHOTO_POP`: the same face-ID stages on every person, no tracking.
 
@@ -91,6 +91,14 @@ cp .env.example .env      # set EYEPOP_API_KEY
 python3 server.py         # http://localhost:8090
 ```
 
+The library is `data/` (`DATA_DIR`): `library.db`, a SQLite database, and one JPEG per
+face in `thumbnails/`. To start over, stop `server.py` and delete them, including
+SQLite's write-ahead files, or the old library comes back:
+
+```bash
+rm -rf data/library.db data/library.db-wal data/library.db-shm data/thumbnails
+```
+
 ## 1. Enroll and label people
 
 ```bash
@@ -98,7 +106,8 @@ python3 client.py enroll team-photo.jpg lobby-walkthrough.mp4
 ```
 
 or pick the files in the UI and **Enroll**. Each person who walks through a video gives
-one face, from their best frame; each person in a photo gives one. In the UI, select
+a face from their best frame, and another every 2 s that a better one turns up; each
+person in a photo gives one. In the UI, select
 the unlabeled faces of one person and **Label selected** with their name.
 **Suggest groups** gathers alike faces so you can label a person's faces at once.
 
@@ -126,22 +135,24 @@ video (hence 1.00), the two people who come back in other clothes are recognized
    86.75s  person #9    Sam                  similarity 0.30
 ```
 
-The client asks only for `prediction.selected` events, so it receives one message per
+The client asks only for `prediction.selected` events, so it receives a few messages per
 person instead of one per frame. It runs as long as the client does: when it stops,
 the camera stops being watched.
 
-A camera gets thumbnails when EyePop records it: set `MEDIA_CACHE_SECONDS` (say `600`)
-and each selection's face is read back from the recording. This needs a pipeline API
-with a media cache; where it has none, EyePop refuses the source with "this pipeline
-API has none", so leave the setting empty there and sightings come without a picture.
+A camera gets thumbnails because EyePop records it, for `MEDIA_CACHE_SECONDS` (600 by
+default; `0` records nothing), and each selection's face is read back from the
+recording. Recording needs a pipeline API with a media cache. Where EyePop has none, it
+refuses the recording ("this pipeline API has none"); the client then runs the camera
+again unrecorded, says so, and sightings come without a picture.
 
 ### Watch a webcam in the browser
 
 Open <http://localhost:8090/watch> and **Start webcam**. The page streams the webcam to
 EyePop over WebRTC, draws each person and face live, and posts every selected
-prediction to `server.py`, which matches it like any other. With `MEDIA_CACHE_SECONDS`
-set, the page reads each face's frame from the webcam's recording first, so the
-sighting has a picture. In cloud mode the page asks `server.py` for a short-lived
+prediction to `server.py`, which matches it like any other. The webcam is recorded as a
+camera is, and the page reads each face's frame from the recording, so the sighting has
+a picture; where EyePop refuses to record, the page runs the webcam again unrecorded and
+its status says there are no thumbnails. In cloud mode the page asks `server.py` for a short-lived
 token; the API key never reaches the browser.
 
 ## 2b. Recognize: on-premise mode
@@ -173,11 +184,14 @@ connection to EyePop.
      --output 'webhook=http://192.168.1.50:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH'
    ```
 
-   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A person is selected when they leave, so keep the recording longer than anyone stays in view; an hour is plenty for a door.
+   `eyepop instance stream list` shows how its deliveries go. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A selection's frame is read back seconds after it happened, so an hour of recording is plenty.
 
 Delivery is at least once and retried, so the receiver skips an event it has handled
-(`event_id`), answers 5xx when it fails so the instance retries, and accepts batched
-outputs. A webcam on the machine works the same with `--video-device /dev/video0`.
+(`event_id`) and accepts batched outputs. It answers a delivery as soon as it has queued
+it and reads the thumbnail afterwards: the media cache can take seconds to hold a frame
+that was just selected (a read waits up to 10 s for it), longer than the instance waits
+for an answer before it delivers again. An event still queued when the server stops is
+lost. A webcam on the machine works the same with `--video-device /dev/video0`.
 No GPU on site? Add `--relay --relay-results instance`: the instance sends the video
 to EyePop's cloud to run the Pop and delivers the results to the receiver as before
 ([Relay to the Cloud](https://docs.eyepop.ai/deploying/on-premise/relay)).
@@ -198,8 +212,8 @@ To watch a browser's webcam on the instance instead of EyePop's cloud, set
 | `FACE_CONFIDENCE` | `pop.py` | `0.8` | Below it a face is often too small, blurred or turned to embed, or the back of a head |
 | `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
 | `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
-| `--interval` | `client.py watch` | none | Recognize people who stay in view, at more face-ID runs |
-| `MEDIA_CACHE_SECONDS` | `.env` | empty | Thumbnails for cameras and the webcam in client mode, at the cost of recording them |
+| `--interval` / `SELECT_INTERVAL_SECONDS` | `client.py watch` / `pop.py` | 2 | How often a person in view is selected again, at most; 0 / `None` selects each once, when they leave, at fewer face-ID runs |
+| `MEDIA_CACHE_SECONDS` | `.env` | `600` | Thumbnails for cameras and the webcam in client mode, at the cost of recording them; `0` records nothing |
 | `--media-cache-seconds` | `instance stream start` | none | The same on premise: how long a camera's video is kept to read faces from |
 | `WATCH_MODE`, `INSTANCE_URL` | `.env` | `cloud`, `http://127.0.0.1:8080` | Where `/watch` streams, and the instance the receiver reads frames from |
 | `PERSON_DETECTOR` | `pop.py` | `eyepop.person.medium` | Step down to `.small` or `.nano` for more frames per second on a busy camera |

@@ -16,7 +16,8 @@
                 "select": {
                   "mode": "most_relevant",
                   "relevancyModel": "eyepop.person.face.short-range:latest",
-                  "minTrackLengthSeconds": 2.0
+                  "minTrackLengthSeconds": 2.0,
+                  "intervalSeconds": 2.0
                 }
               },
               "targets": [

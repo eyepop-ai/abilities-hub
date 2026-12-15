@@ -22,6 +22,10 @@ FACE_ID = "eyepop.face-id.large:latest"
 
 # Tracks shorter than this are fragments, never selected.
 MIN_TRACK_SECONDS = 2.0
+# A person in view is selected 2 s after their track starts, then at most every 2 s
+# while a better face turns up, so they are recognized while they are still there.
+# None selects each person once, when they leave: the docs' choice for walk-bys.
+SELECT_INTERVAL_SECONDS: float | None = 2.0
 # Below 0.8 a face is often too small, blurred or turned to embed well, and on
 # some cameras it is the back of a head. A person without one clear face gets no
 # vector rather than a wrong one.
@@ -42,10 +46,10 @@ def face_id_stages(confidence: float = FACE_CONFIDENCE) -> list[InferenceCompone
     )]
 
 
-def video_pop(interval_seconds: float | None = None) -> Pop:
-    """Without an interval each person is selected once, when their track ends: right
-    for walk-bys. With one, a person who stays in view is selected every interval
-    while a better face turns up, so they are recognized before they leave."""
+def video_pop(interval_seconds: float | None = SELECT_INTERVAL_SECONDS) -> Pop:
+    """With an interval, a person in view is selected every interval while a better
+    face turns up, so they are recognized before they leave. Without one (None), each
+    person is selected once, when their track ends."""
     return Pop(components=[InferenceComponent(
         ability=PERSON_DETECTOR,
         forward=CropForward(targets=[TrackingComponent(

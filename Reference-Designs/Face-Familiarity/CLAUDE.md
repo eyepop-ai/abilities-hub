@@ -10,6 +10,9 @@ README.md is the design. Notes on keeping it right:
 - `faces.faces_in` is the one parser of predictions. A selected prediction from the SDK and
   the `content` of a webhook's `prediction.selected` event have the same shape; keep it that
   way instead of adding per-transport parsing.
+- `pop.SELECT_INTERVAL_SECONDS` (2.0) is the one default for every path: client, `/watch`, `pop.json`
+  for on-premise streams. The docs' example has no interval; the threshold below was checked
+  without one, so re-check it on interval selections.
 - Every vector in a library comes from one face-ID model. Changing `FACE_ID` means re-enrolling.
 - `FAMILIARITY_THRESHOLD` (0.25) was checked on the docs' walk-by video (return visits 0.61 and
   0.30, different people at most 0.12). Re-check it when the Pop changes.
@@ -17,7 +20,13 @@ README.md is the design. Notes on keeping it right:
   `mediaId` at the selected frame's timestamp (`RecordedFrames`: the cloud through the Python
   SDK, the instance by `instance_frames`), or a crop `/watch` already read (`GivenFrame`). A
   selection arrives after its frame has passed, so a live source has a picture only when it
-  is recorded (`MEDIA_CACHE_SECONDS`, `--media-cache-seconds`).
+  is recorded (`MEDIA_CACHE_SECONDS`, 600 by default; `--media-cache-seconds`). Where EyePop
+  refuses to record (a pipeline API without a media cache), `client.py` and `/watch` run the
+  source again unrecorded: both match the refusal by `mediaCacheSeconds` in its message. It can also arrive before the
+  media cache holds that frame, so every read waits for it (`FRAME_WAIT_MS`, 10 s, the most
+  the cache allows; the default 2 s gave 425 Too Early for half the faces on a real
+  instance). That wait is why `receiver.py` answers a delivery before handling it: a
+  handler that waited made the instance time out and deliver the event again.
 - `/watch` (`static/watch.html`) runs the Node SDK bundle in `static/eyepop.min.js`, copied
   from the published `@eyepop.ai/eyepop` package's `dist/` (4.7.2). Cloud mode takes a token
   from `/api/eyepop-token`; instance mode is local mode with `isPipelineMode: false`.
