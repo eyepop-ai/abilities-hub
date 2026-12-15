@@ -123,30 +123,61 @@ async def watch_session(endpoint, relay, status: Status, conn, label: str) -> No
         status.write()
 
 
+async def open_camera(url: str, status: Status):
+    """The camera's relay, retried until the camera answers."""
+    while True:
+        status.set("connecting", "opening the camera")
+        try:
+            return await rtsp_relay_stream(url)
+        except Exception as e:
+            status.set("reconnecting", f"camera: {type(e).__name__}: {e}")
+            await asyncio.sleep(RECONNECT_AFTER_S)
+
+
+async def relay_sessions(endpoint, url: str, status: Status, conn, label: str) -> None:
+    """Relay the camera to one cloud session, reopening the camera whenever it drops.
+    Returns when the cloud side fails, so the caller can open a new session."""
+    while True:
+        relay = await open_camera(url, status)
+        status.relay, status.tap = relay, StreamTap()
+        status.data.update(active_tracks=[], session_started_at=time.time())
+        status.set("watching", "relaying to EyePop cloud")
+        print(f"{label}: relaying to EyePop cloud", flush=True)
+        cloud_closed = False
+        try:
+            await watch_session(endpoint, relay, status, conn, label)
+            ended = f"stream ended: {relay.failure or 'no failure recorded'}"
+        except Exception as e:  # the cloud closed the session, e.g. while it restarts
+            cloud_closed, ended = True, f"EyePop session ended: {type(e).__name__}: {e}"
+        finally:
+            await relay.aclose()
+            status.relay = None
+            status.data["active_tracks"] = []
+        status.set("reconnecting", ended)
+        print(f"{label}: {ended}; reconnecting", flush=True)
+        await asyncio.sleep(RECONNECT_AFTER_S)
+        if cloud_closed:
+            return
+
+
 async def watch(url: str, interval: float | None, label: str) -> None:
     conn = library.connect()
     status = Status(label, interval)
     background = [asyncio.create_task(snapshots(status)), asyncio.create_task(heartbeat(status))]
+    connected_once = False
     try:
-        async with EyePopSdk.async_worker(pop=video_pop(interval)) as endpoint:
-            while True:
-                status.set("connecting", "opening the camera")
-                try:
-                    relay = await rtsp_relay_stream(url)
-                except Exception as e:  # an unreachable camera is retried, not fatal
-                    status.set("reconnecting", f"camera: {type(e).__name__}: {e}")
-                    await asyncio.sleep(RECONNECT_AFTER_S)
-                    continue
-                status.relay, status.tap = relay, StreamTap()
-                status.data.update(active_tracks=[], session_started_at=time.time())
-                status.set("watching", "relaying to EyePop cloud")
-                print(f"{label}: relaying to EyePop cloud", flush=True)
-                await watch_session(endpoint, relay, status, conn, label)
-                ended = f"stream ended: {relay.failure or 'no failure recorded'}"
-                status.relay = None
-                status.data["active_tracks"] = []
-                status.set("reconnecting", ended)
-                print(f"{label}: {ended}; reconnecting", flush=True)
+        while True:
+            try:
+                async with EyePopSdk.async_worker(pop=video_pop(interval)) as endpoint:
+                    connected_once = True
+                    await relay_sessions(endpoint, url, status, conn, label)
+            except Exception as e:
+                # A key or Pop that is wrong from the start will not fix itself: stop. Once
+                # it has worked, a failure is the cloud's to recover from: keep retrying.
+                if not connected_once:
+                    raise
+                status.set("reconnecting", f"EyePop: {type(e).__name__}: {e}")
+                print(f"{label}: EyePop: {type(e).__name__}: {e}; retrying", flush=True)
                 await asyncio.sleep(RECONNECT_AFTER_S)
     except asyncio.CancelledError:
         status.set("stopped", "stopped")
