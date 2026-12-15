@@ -14,6 +14,7 @@ example, grown into an application with two ways to deploy it:
 | Who holds the source | This app, as long as it runs | The instance, as a [persistent stream](https://docs.eyepop.ai/deploying/on-premise/streams), restarted on failure and reboot |
 | How results arrive | Over the SDK connection | POSTed to a [webhook](https://docs.eyepop.ai/platform/outputs), only `prediction.selected` |
 | Video leaves the site | Yes | No |
+| Cameras it can read | Only ones reachable from the internet: EyePop's cloud fetches the URL | Any camera on the site's network |
 | Face thumbnails | Yes, for files | No: webhooks carry vectors, not frames |
 | Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
@@ -24,6 +25,76 @@ face against the library and records the sighting.
 > A face-ID vector identifies a person. Before you collect them from real cameras,
 > make sure you have the consent and the legal basis your jurisdiction requires, and
 > store them as the personal data they are.
+
+## Components and data flow
+
+**Client mode.** `client.py` holds the SDK connection to EyePop's cloud for as long as
+it runs. It sends the Pop and the media; EyePop sends back one selected prediction per
+person. A local file also gives the face thumbnail, cut from the selected frame.
+
+```mermaid
+flowchart LR
+  subgraph machine["Your machine"]
+    files["Photos and videos"]
+    browser["Browser"]
+    server["server.py<br/>library UI, localhost:8080"]
+    client["client.py<br/>EyePop SDK"]
+    recognize["recognize.py<br/>enroll / recognize"]
+    library[("library.py<br/>SQLite + thumbnails")]
+  end
+  subgraph cloud["EyePop cloud"]
+    worker["Worker running pop.py<br/>VIDEO_POP or PHOTO_POP"]
+  end
+  camera["RTSP camera<br/>reachable from the internet"]
+
+  files -- "client.py enroll / watch" --> client
+  browser -- "Enroll: upload" --> server
+  server -- "same SDK path" --> client
+  client -- "Pop + media" --> worker
+  camera -. "fetched by the worker<br/>(load_from)" .-> worker
+  worker -- "prediction.selected<br/>one per person" --> client
+  client -- "faces_in()" --> recognize
+  files -. "selected frame:<br/>thumbnail" .-> recognize
+  recognize --> library
+  server <--> library
+  browser <--> server
+```
+
+**On-premise mode.** The CLI starts a persistent stream once; from then on the
+instance reads the camera, runs the Pop on its own hardware and POSTs each selection to
+the receiver. The app holds no connection to EyePop, and no video leaves the site. The
+instance only reaches out to EyePop to register and download models.
+
+```mermaid
+flowchart LR
+  subgraph site["Your network"]
+    camera["RTSP cameras / webcam"]
+    cli["eyepop CLI<br/>instance stream start"]
+    subgraph instance["EyePop on-premise instance"]
+      stream["Persistent stream door<br/>runs pop.json"]
+    end
+    subgraph app["This app"]
+      receiver["receiver.py<br/>port 9099, bearer token"]
+      recognize["recognize.py<br/>recognize"]
+      library[("library.py<br/>SQLite")]
+      server["server.py<br/>library UI, localhost:8080"]
+    end
+    browser["Browser"]
+  end
+  eyepop["EyePop cloud"]
+
+  cli -- "once: pop + webhook output" --> stream
+  camera -- "video, continuously" --> stream
+  stream -- "POST eyepop.agent_event.v1<br/>prediction.selected,<br/>stream.status_changed" --> receiver
+  receiver -- "faces_in()" --> recognize
+  recognize --> library
+  server <--> library
+  browser <--> server
+  stream -. "outbound HTTPS:<br/>register, download models" .-> eyepop
+```
+
+With `--relay --relay-results instance` the instance sends the video to EyePop's cloud
+to run the Pop instead, and the results come back through the same webhook.
 
 ## How it works
 
@@ -76,8 +147,11 @@ the unlabeled faces of one person and **Label selected** with their name.
 
 ```bash
 python3 client.py watch lobby.mp4
-python3 client.py watch rtsp://192.168.1.20:554/stream1
+python3 client.py watch rtsps://camera.example.com/stream1
 ```
+
+EyePop's cloud fetches a camera URL itself, so the camera must be reachable from the
+internet. A camera on a private network needs on-premise mode.
 
 On the docs' walk-by video, with the first visit of each person enrolled from the same
 video (hence 1.00), the two people who come back in other clothes are recognized:

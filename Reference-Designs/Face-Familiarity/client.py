@@ -2,13 +2,15 @@
 
     python client.py enroll photo.jpg team-walkthrough.mp4   # faces to label in the UI
     python client.py watch lobby.mp4                         # recognize walk-bys in a video
-    python client.py watch rtsp://192.168.1.20:554/stream1   # ... or on a camera, until Ctrl-C
+    python client.py watch rtsps://camera.example.com/s1     # ... or on a camera, until Ctrl-C
     python client.py watch rtsp://... --interval 5           # ... before people leave the frame
 
 Video runs the temporal-context Pop (pop.py): EyePop tracks every person on every
 frame and returns one selected prediction per person, so this client only asks for
 `prediction.selected` and handles a handful of events instead of every frame.
-For cameras that should run unattended, see the on-premise mode in README.md.
+A camera must be reachable from the internet: EyePop's cloud fetches its URL. For
+cameras on a private network, or that should run unattended, see the on-premise
+mode in README.md.
 """
 import argparse
 import mimetypes
