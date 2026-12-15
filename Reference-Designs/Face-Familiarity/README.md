@@ -64,7 +64,7 @@ person.medium ──crop──▶ tracking (reid) ──select_crop──▶ fac
 
 * `eyepop.person.medium:latest` finds people; `tracking` with `eyepop.person.reid:latest` keeps each person's `trackId` when paths cross.
 * `select_crop` with `eyepop.person.face.short-range:latest` as the **relevancy model** picks the frame where the face is seen best. A person whose face is never found is never selected. Tracks shorter than 2 s are fragments and are skipped.
-* On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the crop is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it.
+* On that one crop, the face detector keeps the person's one face at 0.8 confidence or more, the face's box, unpadded, is rotated upright along the eye line, and `eyepop.face-id.large:latest` embeds it. The docs' example pads that box (`boxPadding=1.25`); this design does not, so its vectors are not comparable with a library enrolled with padding. Thumbnails show the same unpadded box.
 * `intervalSeconds` is 2: a person is first selected 2 s into their track, then at most every 2 s, and only when a better face turned up since, so they are recognized while still in view, on `/watch` and on a camera. The docs' walk-by example leaves it out, selecting each person once, when they leave; `client.py watch --interval 0` does that, and `SELECT_INTERVAL_SECONDS = None` in `pop.py` makes it the default everywhere.
 
 A still photo never starts a track, so photos run `PHOTO_POP`: the same face-ID stages on every person, no tracking.

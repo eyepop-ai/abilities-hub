@@ -14,8 +14,11 @@ README.md is the design. Notes on keeping it right:
   for on-premise streams. The docs' example has no interval; the threshold below was checked
   without one, so re-check it on interval selections.
 - Every vector in a library comes from one face-ID model. Changing `FACE_ID` means re-enrolling.
+- The face-ID crop has no `boxPadding`, unlike the docs' example (1.25), and thumbnails show the
+  unpadded face box (`recognize.pixels`); the UI fits it with `object-fit: contain`.
 - `FAMILIARITY_THRESHOLD` (0.25) was checked on the docs' walk-by video (return visits 0.61 and
-  0.30, different people at most 0.12). Re-check it when the Pop changes.
+  0.30, different people at most 0.12) with the padded crop and no interval: re-check it, as
+  whenever the Pop changes.
 - Thumbnails come from a `recognize.Frames`: a local file (`FileFrames`), a recording read by
   `mediaId` at the selected frame's timestamp (`RecordedFrames`: the cloud through the Python
   SDK, the instance by `instance_frames`), or a crop `/watch` already read (`GivenFrame`). A

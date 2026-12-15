@@ -27,7 +27,6 @@
                     "operator": {
                       "type": "crop",
                       "crop": {
-                        "boxPadding": 1.25,
                         "orientationTargetAngle": -90.0
                       }
                     },

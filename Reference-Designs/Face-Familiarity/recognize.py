@@ -24,10 +24,10 @@ THUMBNAIL_WIDTH = 320
 FRAME_WAIT_MS = 10_000
 
 
-def padded(box: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
-    """A face box with a quarter of its size around it, which a thumbnail shows."""
+def pixels(box: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    """A face box in whole pixels: a thumbnail shows the face as it was detected, unpadded."""
     x, y, w, h = box
-    return int(max(0, x - w / 4)), int(max(0, y - h / 4)), int(w * 1.5), int(h * 1.5)
+    return int(max(0, x)), int(max(0, y)), round(w), round(h)
 
 
 def save_thumbnail(jpeg: bytes) -> str:
@@ -56,7 +56,7 @@ class FileFrames(Frames):
         capture.release()
         if not ok:
             return None
-        x, y, w, h = padded(face.box)
+        x, y, w, h = pixels(face.box)
         ok, jpeg = cv2.imencode(".jpg", frame[y:y + h, x:x + w])
         return save_thumbnail(jpeg.tobytes()) if ok else None
 
@@ -71,7 +71,7 @@ class RecordedFrames(Frames):
 
     def thumbnail(self, face: Face) -> str | None:
         try:
-            return save_thumbnail(self.read(face.timestamp, padded(face.box)))
+            return save_thumbnail(self.read(face.timestamp, pixels(face.box)))
         except Exception as e:  # expired, or no recording: the sighting stands without a picture
             print(f"no thumbnail: {e}")
             return None
