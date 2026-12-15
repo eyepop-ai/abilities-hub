@@ -26,6 +26,9 @@ THUMBNAIL_DIR.mkdir(parents=True, exist_ok=True)
 # distance and angle all move it.
 FAMILIARITY_THRESHOLD = float(os.getenv("FAMILIARITY_THRESHOLD", "0.25"))
 
+# Enrolling a sighting names the other sightings of its track within this window.
+SAME_TRACK_WINDOW_S = 300
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -36,7 +39,8 @@ CREATE TABLE IF NOT EXISTS faces (
 CREATE TABLE IF NOT EXISTS sightings (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, track_id INTEGER, seconds REAL NOT NULL,
     person_id INTEGER REFERENCES people(id) ON DELETE SET NULL, similarity REAL NOT NULL,
-    face_id INTEGER REFERENCES faces(id) ON DELETE SET NULL, seen_at REAL NOT NULL);
+    face_id INTEGER REFERENCES faces(id) ON DELETE SET NULL, seen_at REAL NOT NULL,
+    thumbnail TEXT, embedding BLOB, enrolled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (event_id TEXT PRIMARY KEY);
 """
 
@@ -54,6 +58,10 @@ def connect() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # the webhook receiver and the UI write at once
     conn.executescript(SCHEMA)
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(sightings)")}
+    for column, kind in (("thumbnail", "TEXT"), ("embedding", "BLOB"), ("enrolled", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in columns:  # libraries from before it
+            conn.execute(f"ALTER TABLE sightings ADD COLUMN {column} {kind}")
     return conn
 
 
@@ -133,17 +141,53 @@ def suggest_groups(conn, threshold: float, min_size: int = 2) -> list[list[int]]
 # -- sightings -----------------------------------------------------------------------
 
 def add_sighting(conn, *, source: str, track_id: int | None, seconds: float, found: Match,
-                 face_id: int | None = None) -> None:
+                 face_id: int | None = None, thumbnail: str | None = None,
+                 embedding: np.ndarray | None = None) -> None:
+    vector = embedding.astype(np.float32).tobytes() if embedding is not None else None
     conn.execute(
-        "INSERT INTO sightings (source, track_id, seconds, person_id, similarity, face_id, seen_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (source, track_id, seconds, found.person_id, found.similarity, face_id, time.time()),
+        "INSERT INTO sightings (source, track_id, seconds, person_id, similarity, face_id, seen_at, thumbnail,"
+        " embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (source, track_id, seconds, found.person_id, found.similarity, face_id, time.time(), thumbnail, vector),
     )
+
+
+def enroll_sighting(conn, sighting_id: int, name: str | None) -> tuple[int, int | None]:
+    """Add an unknown sighting's face to the library, under a name or unlabeled, and
+    give that person to the other unknown sightings of the same track: one track is
+    one person. A face the sighting already enrolled is labeled rather than added again.
+    The quality bar for automatic enrolling does not apply: someone chose this face.
+    Returns the face and the person."""
+    s = conn.execute("SELECT * FROM sightings WHERE id = ?", (sighting_id,)).fetchone()
+    if s is None or (s["person_id"] is not None and not s["enrolled"]):
+        raise ValueError("only an unknown sighting can be enrolled")
+    if s["face_id"] is None and s["embedding"] is None:
+        raise ValueError("this sighting kept no face-ID vector")
+    person = person_id(conn, name) if name and name.strip() else None
+    face_id = s["face_id"]
+    if face_id is None:
+        face_id = add_face(conn, _vector(s["embedding"]), source=s["source"], seconds=s["seconds"],
+                           confidence=0.0, thumbnail=s["thumbnail"], person_id=person)
+    else:
+        assign(conn, [face_id], person)
+    conn.execute("UPDATE sightings SET face_id = ?, person_id = ?, enrolled = 1 WHERE id = ?",
+                 (face_id, person, sighting_id))
+    if s["track_id"] is not None:
+        # Track numbers restart when a stream reconnects, so only nearby sightings count.
+        same_track = ("source = ? AND track_id = ? AND ABS(seen_at - ?) < ? AND id != ?"
+                      " AND (person_id IS NULL OR enrolled = 1)")
+        args = (s["source"], s["track_id"], s["seen_at"], SAME_TRACK_WINDOW_S, sighting_id)
+        assign(conn, [r["face_id"] for r in conn.execute(
+            f"SELECT face_id FROM sightings WHERE {same_track} AND face_id IS NOT NULL", args)], person)
+        conn.execute(f"UPDATE sightings SET person_id = ?, enrolled = 1 WHERE {same_track}", (person, *args))
+    return face_id, person
 
 
 def sightings(conn, limit: int = 100) -> list[dict]:
     return [dict(r) for r in conn.execute(
-        "SELECT s.*, COALESCE(p.name, 'Unknown') AS name, f.thumbnail FROM sightings s"
+        "SELECT s.id, s.source, s.track_id, s.seconds, s.person_id, s.similarity, s.face_id, s.seen_at,"
+        " s.enrolled, s.embedding IS NOT NULL OR s.face_id IS NOT NULL AS enrollable,"
+        " COALESCE(p.name, 'Unknown') AS name,"
+        " COALESCE(s.thumbnail, f.thumbnail) AS thumbnail FROM sightings s"
         " LEFT JOIN people p ON p.id = s.person_id LEFT JOIN faces f ON f.id = s.face_id"
         " ORDER BY s.id DESC LIMIT ?", (limit,))]
 

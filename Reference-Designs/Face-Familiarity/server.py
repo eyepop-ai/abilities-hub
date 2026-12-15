@@ -42,6 +42,20 @@ WATCH_MODE = os.getenv("WATCH_MODE", "cloud")  # or "instance"
 STATIC = Path(__file__).parent / "static"
 UPLOADS = library.DATA_DIR / "uploads"
 ENROLLING: dict[str, str] = {}  # upload -> its status, for the UI
+CAMERAS = library.DATA_DIR / "cameras"  # each camera.py writes its status and snapshot here
+
+
+def cameras() -> list[dict]:
+    """What each camera.py last reported, with whether a snapshot exists."""
+    found = []
+    for path in sorted(CAMERAS.glob("*.json")) if CAMERAS.exists() else []:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        data["has_snapshot"] = path.with_suffix(".jpg").exists()
+        found.append(data)
+    return found
 
 
 _token: dict = {"access_token": None, "expires_at": 0.0}
@@ -126,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
             elif m := re.fullmatch(r"/thumbnail/([0-9a-f]+\.jpg)", url.path):
                 path = library.THUMBNAIL_DIR / m[1]
                 self._send(200, path.read_bytes(), "image/jpeg") if path.exists() else self._json({}, 404)
+            elif m := re.fullmatch(r"/camera/([A-Za-z0-9_-]+)\.jpg", url.path):
+                path = CAMERAS / f"{m[1]}.jpg"
+                self._send(200, path.read_bytes(), "image/jpeg") if path.exists() else self._json({}, 404)
             elif url.path == "/api/people":
                 self._json(library.people(conn))
             elif url.path == "/api/faces":  # ?person=<id>, or unlabeled without
@@ -135,6 +152,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(library.suggest_groups(conn, threshold))
             elif url.path == "/api/status":
                 self._json({"sightings": library.sightings(conn), "streams": receiver.STREAM_STATUS,
+                            "cameras": cameras(), "now": time.time(),
                             "enrolling": ENROLLING, "threshold": library.FAMILIARITY_THRESHOLD})
             else:
                 self._json({}, 404)
@@ -146,6 +164,13 @@ class Handler(BaseHTTPRequestHandler):
                 person = library.person_id(conn, body["name"]) if body.get("name") else None
                 library.assign(conn, body["face_ids"], person)
                 self._json({"person_id": person})
+            elif self.path == "/api/sightings/enroll":  # {sighting_id, name}; no name: unlabeled
+                try:
+                    face_id, person = library.enroll_sighting(conn, int(body["sighting_id"]), body.get("name"))
+                except ValueError as e:
+                    self._json({"error": str(e)}, 400)
+                else:
+                    self._json({"face_id": face_id, "person_id": person})
             elif self.path == "/api/enroll":  # {filename, data: base64}
                 UPLOADS.mkdir(parents=True, exist_ok=True)
                 path = UPLOADS / Path(body["filename"]).name

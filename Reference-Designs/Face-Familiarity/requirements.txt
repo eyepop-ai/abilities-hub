@@ -1,5 +1,6 @@
 # 4.3.0 adds outputs and the `events` filter; select operators need 3.24.0 or later.
-eyepop>=4.7.0,<5
+# relay: camera.py reads a camera on your network and uploads it (PyAV).
+eyepop[relay]>=4.7.0,<5
 numpy>=1.26.4
 opencv-python>=4.10.0
 python-dotenv>=1.0.1
