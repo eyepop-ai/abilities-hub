@@ -15,7 +15,7 @@ example, grown into an application with two ways to deploy it:
 | How results arrive | Over the SDK connection | POSTed to a [webhook](https://docs.eyepop.ai/platform/outputs), only `prediction.selected` |
 | Video leaves the site | Yes | No |
 | Cameras it can read | Only ones reachable from the internet: EyePop's cloud fetches the URL | Any camera on the site's network |
-| A webcam in the browser (`/watch`) | Streamed to EyePop's cloud over WebRTC | Streamed to the instance over WebRTC |
+| A webcam or video file in the browser (`/watch`) | Streamed to EyePop's cloud over WebRTC | Streamed to the instance over WebRTC |
 | Face thumbnails | From the file; from a camera or webcam's recording, where EyePop records (`MEDIA_CACHE_SECONDS`) | From the stream's recording in the instance's media cache |
 | Use it for | Enrolling people from photos and videos, trying it out | Cameras that run unattended |
 
@@ -36,8 +36,8 @@ library, records the sighting and keeps a thumbnail of the face.
 
 **Client mode.** `client.py` holds the SDK connection to EyePop's cloud for as long as
 it runs: it sends the Pop and the media, and EyePop sends back one selected prediction
-per person. The `/watch` page does the same from a browser, streaming its webcam over
-WebRTC with the EyePop Node SDK and a short-lived token from `server.py`.
+per person. The `/watch` page does the same from a browser, streaming its webcam, or a video
+file as it plays, over WebRTC with the EyePop Node SDK and a short-lived token from `server.py`.
 
 **On-premise mode.** The CLI starts a persistent stream once; from then on the instance
 reads the camera, runs the Pop on its own hardware, records the video to its media
@@ -80,7 +80,7 @@ Matching (`library.py`) is nearest neighbor: a face is as familiar as its best c
 | `client.py` | Client mode: the SDK runs the Pop and streams the selections back |
 | `receiver.py` | On-premise mode: the webhook receiver for persistent streams |
 | `server.py`, `static/index.html` | The library UI, which also starts the receiver |
-| `static/watch.html`, `static/eyepop.min.js` | `/watch`: a browser's webcam, to the cloud or the instance, with the EyePop Node SDK 4.7.2 |
+| `static/watch.html`, `static/eyepop.min.js` | `/watch`: a browser's webcam or a video file, to the cloud or the instance, with the EyePop Node SDK 4.7.2 |
 | `docs/diagram.py` | Draws the picture above (`python docs/diagram.py`) |
 
 ## Set up
@@ -147,8 +147,9 @@ again unrecorded, says so, and sightings come without a picture.
 
 ### Watch a webcam in the browser
 
-Open <http://localhost:8090/watch> and **Start webcam**. The page streams the webcam to
-EyePop over WebRTC, draws each person and face live, and posts every selected
+Open <http://localhost:8090/watch> and **Start webcam**, or **Play a video…** to pick an
+MP4 (any video the browser plays). The page streams the webcam, or the video as it plays,
+in real time like a camera, to EyePop over WebRTC, draws each person and face live, and posts every selected
 prediction to `server.py`, which matches it like any other. The webcam is recorded as a
 camera is, and the page reads each face's frame from the recording, so the sighting has
 a picture; where EyePop refuses to record, the page runs the webcam again unrecorded and

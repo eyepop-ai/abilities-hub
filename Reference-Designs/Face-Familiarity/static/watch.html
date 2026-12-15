@@ -26,6 +26,8 @@
   <a href="/">Library</a>
   <span id="status">Loading…</span>
   <button id="start" onclick="start()" disabled>Start webcam</button>
+  <button id="pick" onclick="$('file').click()" disabled>Play a video…</button>
+  <input type="file" id="file" accept="video/*" hidden onchange="start(this.files[0]); this.value=''">
   <button id="stop" onclick="stop()" disabled>Stop</button>
 </header>
 <main>
@@ -45,7 +47,7 @@
 // frame (temporal context); this page draws the live predictions and posts each
 // selected one to server.py, which matches it against the library.
 const $ = id => document.getElementById(id);
-let config, stream, endpoint, results;
+let config, stream, endpoint, results, fileUrl;
 
 async function connect() {
   const common = { eyepopUrl: config.eyepopUrl, pop: config.pop };
@@ -55,11 +57,29 @@ async function connect() {
   return await EyePopSdk.EyePop.workerEndpoint(options).connect();
 }
 
-async function start() {
-  $('start').disabled = true;
+// The webcam, or a video file the page plays and streams as it plays: in real time, like a
+// camera, so a file takes as long as it lasts and cannot be skipped ahead.
+async function openSource(file) {
+  const video = $('video');
+  if (!file) {
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    return video.srcObject;
+  }
+  video.srcObject = null;
+  video.src = fileUrl = URL.createObjectURL(file);
+  video.onended = () => stop();
+  await video.play();
+  const playing = video.captureStream ? video.captureStream() : video.mozCaptureStream();
+  // Keep the resolution when bandwidth is short and drop frames instead: face boxes are in
+  // the stream's pixels, and a frame recorded smaller would not contain them.
+  for (const track of playing.getVideoTracks()) track.contentHint = 'detail';
+  return new MediaStream(playing.getVideoTracks());
+}
+
+async function start(file) {
+  $('start').disabled = $('pick').disabled = true;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-    $('video').srcObject = stream;
+    stream = await openSource(file);
     $('status').textContent = `Connecting to ${config.mode === 'instance' ? 'the instance' : "EyePop's cloud"}…`;
     endpoint = await connect();
     // Recording the webcam lets each selection's face be read back by its timestamp,
@@ -68,7 +88,8 @@ async function start() {
     let record = config.mediaCacheSeconds;
     for (;;) {
       results = await endpoint.process({ source: { mediaStream: stream }, mediaCacheSeconds: record ?? undefined });
-      $('status').textContent = record ? 'Watching' : 'Watching, not recorded: no thumbnails';
+      const what = file ? `Watching ${file.name}` : 'Watching';
+      $('status').textContent = record ? what : `${what}, not recorded: no thumbnails`;
       $('stop').disabled = false;
       try {
         for await (const prediction of results) {
@@ -96,13 +117,19 @@ function refusedRecording(e) {
 }
 
 async function stop() {
-  stream?.getTracks().forEach(t => t.stop());
-  try { results?.cancel(); } catch (e) {}
-  try { await endpoint?.disconnect(); } catch (e) {}
+  const [was, wasResults, wasEndpoint] = [stream, results, endpoint];
   stream = results = endpoint = null;
+  was?.getTracks().forEach(t => t.stop());
+  const video = $('video');
+  video.pause();
+  video.onended = null;
+  if (fileUrl) { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(fileUrl); fileUrl = null; }
   draw(null);
-  $('start').disabled = false;
+  $('start').disabled = $('pick').disabled = false;
   $('stop').disabled = true;
+  // Last, so a slow disconnect cannot leave the buttons as they were while watching.
+  try { wasResults?.cancel(); } catch (e) {}
+  try { await wasEndpoint?.disconnect(); } catch (e) {}
 }
 
 // A selected prediction's face, cut from the webcam's recording as it was detected,
@@ -167,7 +194,7 @@ function draw(prediction) {
 (async () => {
   config = await (await fetch('/api/watch')).json();
   $('status').textContent = config.mode === 'instance' ? 'On-premise instance' : "EyePop's cloud";
-  $('start').disabled = false;
+  $('start').disabled = $('pick').disabled = false;
 })();
 </script>
 </body>
