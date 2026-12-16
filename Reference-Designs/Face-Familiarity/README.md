@@ -232,8 +232,13 @@ On the machine with the cameras' network, with the [EyePop CLI](https://docs.eye
 3. Start a stream per camera, named for where it is, with an output to the receiver. Set `CAMERA_URL` to your camera's RTSP url (the one below is a placeholder). The token is read from an environment variable, so it never lands in your shell history; on one machine it comes from the app's `.env`:
 
    ```bash
-   CAMERA_URL=rtsp://192.168.1.20:554/stream1   # placeholder: your camera's RTSP url
+   export CAMERA_URL=rtsp://192.168.1.20:554/stream1   # placeholder: your camera's RTSP url
    export FF_WEBHOOK_AUTH="Bearer $(sed -n 's/^WEBHOOK_TOKEN=//p' .env)"
+   ```
+
+   Then start the stream:
+
+   ```bash
    eyepop instance stream start door --url "$CAMERA_URL" --pop pop.json \
      --media-cache-seconds 3600 \
      --output "webhook=http://$RECEIVER_IP:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH"
