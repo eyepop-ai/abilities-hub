@@ -160,10 +160,59 @@ token; the API key never reaches the browser.
 ## 2b. Recognize: on-premise mode
 
 The instance runs the Pop on the camera around the clock and delivers each selection
-to this app's webhook receiver. No video leaves the machine, and this app holds no
+to this app's webhook receiver. No video leaves the site, and this app holds no
 connection to EyePop.
 
-1. Set up an instance with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.29.0 or later (worker 4.34.12 or later), with its history on, which streams need, and a [media cache](https://docs.eyepop.ai/deploying/on-premise/media-cache) to record the cameras to:
+Setup has two parts, in this order: first this app and its webhook receiver, then
+the EyePop instance with its cameras. They can run on one machine or on two (say, the
+app on a server and the instance on a GPU box by the cameras). The commands below
+assume one machine; each part says what changes on two.
+
+### Part 1: the app and its webhook receiver
+
+On the machine that runs `server.py`, set up as in [Set up](#set-up).
+
+1. Give the receiver a token. It runs inside `server.py`, beside the UI, and starts only when it has one. Set it in `.env`, on its `WEBHOOK_TOKEN=` line (typing it in the shell does not reach `server.py`); this fills in a random one:
+
+   ```bash
+   sed -i "s/^WEBHOOK_TOKEN=.*/WEBHOOK_TOKEN=$(openssl rand -hex 24)/" .env
+   ```
+
+2. Start `server.py`, or stop and start it again if it already runs:
+
+   ```bash
+   python3 server.py
+   ```
+
+   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance reaches it from outside its container, and refuses a request without the token.
+
+3. Check that it answers; a 401 means it runs and wants the token:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:9099/eyepop   # 401
+   ```
+
+The receiver reads each face's thumbnail from the instance at `INSTANCE_URL`, by
+default `http://127.0.0.1:8080`: the instance on this machine.
+
+**On two machines:** a firewall on this one must let the instance's machine reach port
+9099. The instance listens only on its own machine (`127.0.0.1:8080`) and asks for no
+credentials, so to read thumbnails, forward its port to this machine over SSH and keep
+`INSTANCE_URL` as it is:
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 user@instance-host   # placeholder: the instance's machine
+```
+
+(The instance can also listen on the network with `eyepop instance init --bind 0.0.0.0`,
+and `INSTANCE_URL` then names its machine; but anyone who reaches the port can use it,
+so only behind a firewall that lets just this machine in.)
+
+### Part 2: the EyePop instance and its cameras
+
+On the machine with the cameras' network, with the [EyePop CLI](https://docs.eyepop.ai/install/cli) 0.29.0 or later (worker 4.34.12 or later), and `pop.json` from this folder.
+
+1. Set up the instance, with its history on, which streams need, and a [media cache](https://docs.eyepop.ai/deploying/on-premise/media-cache) to record the cameras to:
 
    ```bash
    eyepop instance init --pop pop.json --history on --media-cache disk --media-cache-retention 1h
@@ -171,39 +220,16 @@ connection to EyePop.
 
    For an instance you already have, `eyepop instance set` takes the same flags: `eyepop instance set --history on --media-cache disk --media-cache-retention 1h`.
 
-   Optionally, [optimize the models](https://docs.eyepop.ai/deploying/on-premise/optimize) for the host's accelerator (NVIDIA GPU, Jetson, Intel OpenVINO or Qualcomm QNN; a CPU-only host has nothing to optimize) and restart the instance to serve them:
-
-   ```bash
-   eyepop instance optimize
-   eyepop instance restart
-   ```
-
-   It is not needed to get going: get the rest of this setup working first, with a camera's sightings in the UI, and come back to it. On CUDA it takes long, minutes per model on a desktop GPU and around 8 minutes per model on a Jetson Orin, but only once: the compiled models are kept and reused by every later start, until the Pop changes. The instance keeps serving while it compiles, so it can be done any time later, when you want more throughput.
-
-2. Start the webhook receiver. It runs inside `server.py`, beside the UI, and starts only when it has a token. Set one in `.env`, on its `WEBHOOK_TOKEN=` line (typing it in the shell does not reach `server.py`); this fills in a random one:
-
-   ```bash
-   sed -i "s/^WEBHOOK_TOKEN=.*/WEBHOOK_TOKEN=$(openssl rand -hex 24)/" .env
-   ```
-
-   Then start `server.py`, or stop and start it again if it already runs:
-
-   ```bash
-   python3 server.py
-   ```
-
-   It prints `Webhook receiver on port 9099, for persistent streams' outputs` beside the UI's address; `Webhook receiver off` means it found no token. The receiver listens on every interface (`WEBHOOK_PORT`, 9099), since the instance's container reaches it from outside, and refuses a request without the token. These steps assume the instance and `server.py` run on the same machine. The instance runs in a container on Docker's `eyepop` network, where `localhost` is the container itself, so it reaches this machine at that network's gateway. Keep it in a variable, and check that the receiver answers on it; a 401 means it runs and wants the token:
+2. Find the receiver's address, as the instance sees it, and check that it answers there (401). The instance runs in a container on Docker's `eyepop` network, where `localhost` is the container itself, so on one machine it reaches the receiver at that network's gateway:
 
    ```bash
    RECEIVER_IP=$(docker network inspect eyepop --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://$RECEIVER_IP:9099/eyepop   # 401
    ```
 
-   On separate hosts, set `RECEIVER_IP` to the LAN address of the machine running `server.py` instead (`hostname -I` lists its addresses, the LAN one usually first), and set `INSTANCE_URL` in `.env` to the instance's address, which is `http://127.0.0.1:8080` on one machine.
+   **On two machines:** `RECEIVER_IP` is the LAN address of the machine running `server.py` (`hostname -I` there lists its addresses, the LAN one usually first).
 
-   A firewall on the machine must let the instance's container reach port 9099.
-
-3. Start a stream per camera, named for where it is, with an output to the receiver at `$RECEIVER_IP` from step 2. The camera's url is a placeholder: use your camera's RTSP url. The token is read from an environment variable, so it never lands in your shell history:
+3. Start a stream per camera, named for where it is, with an output to the receiver. The camera's url is a placeholder: use your camera's RTSP url. The token is read from an environment variable, so it never lands in your shell history; on one machine it comes from the app's `.env`:
 
    ```bash
    export FF_WEBHOOK_AUTH="Bearer $(sed -n 's/^WEBHOOK_TOKEN=//p' .env)"
@@ -212,7 +238,18 @@ connection to EyePop.
      --output "webhook=http://$RECEIVER_IP:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH"
    ```
 
+   **On two machines:** there is no `.env` here; set `FF_WEBHOOK_AUTH="Bearer <the WEBHOOK_TOKEN from the app's .env>"`.
+
    `eyepop instance stream list` shows how its deliveries go. The terminal running `server.py` logs what arrives, with the time and the stream: each sighting, each change of the stream's status, with the cause when it fails (`STREAM FAILED, stream error: …`), an event it could not handle, and a delivery it refused, such as one with a wrong token. The UI's Streams list shows each stream's last status. Sightings appear in the UI under the stream's name, `door`, each with its face read back from the recording. A selection's frame is read back seconds after it happened, so an hour of recording is plenty.
+
+4. Optionally, once sightings arrive, [optimize the models](https://docs.eyepop.ai/deploying/on-premise/optimize) for the machine's accelerator (NVIDIA GPU, Jetson, Intel OpenVINO or Qualcomm QNN; a CPU-only machine has nothing to optimize) and restart the instance to serve them:
+
+   ```bash
+   eyepop instance optimize
+   eyepop instance restart
+   ```
+
+   It is not needed to get going, so come back to it after the setup works. On CUDA it takes long, minutes per model on a desktop GPU and around 8 minutes per model on a Jetson Orin, but only once: the compiled models are kept and reused by every later start, until the Pop changes. The instance keeps serving while it compiles, so it can be done any time later, when you want more throughput.
 
 Delivery is at least once and retried, so the receiver skips an event it has handled
 (`event_id`) and accepts batched outputs. It answers a delivery as soon as it has queued
@@ -224,9 +261,7 @@ No GPU on site? Add `--relay --relay-results instance`: the instance sends the v
 to EyePop's cloud to run the Pop and delivers the results to the receiver as before
 ([Relay to the Cloud](https://docs.eyepop.ai/deploying/on-premise/relay)).
 
-The receiver reads each face from the instance at `INSTANCE_URL`
-(`http://127.0.0.1:8080`), which answers a request from its own machine without
-credentials. A sighting whose frame has expired, or a stream started without
+A sighting whose frame has expired, or a stream started without
 `--media-cache-seconds`, is recorded without a picture.
 
 To watch a browser's webcam on the instance instead of EyePop's cloud, set
