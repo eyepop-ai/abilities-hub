@@ -101,18 +101,22 @@ class GivenFrame(Frames):
 NO_FRAMES = Frames()
 
 
-def enroll(conn, face: Face, source: str, frames: Frames = NO_FRAMES) -> int | None:
+def enroll(conn, face: Face, source: str, frames: Frames = NO_FRAMES,
+           thumbnail: str | None = None) -> int | None:
     if not face.enrollable:
         return None
     return library.add_face(conn, face.embedding, source=source, seconds=face.seconds,
-                            confidence=face.confidence, thumbnail=frames.thumbnail(face))
+                            confidence=face.confidence, thumbnail=thumbnail or frames.thumbnail(face))
 
 
 def recognize(conn, face: Face, source: str, frames: Frames = NO_FRAMES) -> library.Match:
+    """Match a face and record the sighting, with its own thumbnail whoever it is; an
+    unknown face that is clear enough is also enrolled, with the same thumbnail."""
     found = library.match(conn, face.embedding)
-    face_id = enroll(conn, face, source, frames) if found.person_id is None else None
+    thumbnail = frames.thumbnail(face)
+    face_id = enroll(conn, face, source, frames, thumbnail) if found.person_id is None else None
     library.add_sighting(conn, source=source, track_id=face.track_id, seconds=face.seconds,
-                         found=found, face_id=face_id)
+                         found=found, face_id=face_id, thumbnail=thumbnail)
     return found
 
 

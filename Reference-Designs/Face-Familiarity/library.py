@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS faces (
 CREATE TABLE IF NOT EXISTS sightings (
     id INTEGER PRIMARY KEY, source TEXT NOT NULL, track_id INTEGER, seconds REAL NOT NULL,
     person_id INTEGER REFERENCES people(id) ON DELETE SET NULL, similarity REAL NOT NULL,
-    face_id INTEGER REFERENCES faces(id) ON DELETE SET NULL, seen_at REAL NOT NULL);
+    face_id INTEGER REFERENCES faces(id) ON DELETE SET NULL, seen_at REAL NOT NULL,
+    thumbnail TEXT);
 CREATE TABLE IF NOT EXISTS events (event_id TEXT PRIMARY KEY);
 """
 
@@ -54,6 +55,9 @@ def connect() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # the webhook receiver and the UI write at once
     conn.executescript(SCHEMA)
+    # A library from before sightings kept their own thumbnail.
+    if "thumbnail" not in {c["name"] for c in conn.execute("PRAGMA table_info(sightings)")}:
+        conn.execute("ALTER TABLE sightings ADD COLUMN thumbnail TEXT")
     return conn
 
 
@@ -133,17 +137,18 @@ def suggest_groups(conn, threshold: float, min_size: int = 2) -> list[list[int]]
 # -- sightings -----------------------------------------------------------------------
 
 def add_sighting(conn, *, source: str, track_id: int | None, seconds: float, found: Match,
-                 face_id: int | None = None) -> None:
+                 face_id: int | None = None, thumbnail: str | None = None) -> None:
     conn.execute(
-        "INSERT INTO sightings (source, track_id, seconds, person_id, similarity, face_id, seen_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (source, track_id, seconds, found.person_id, found.similarity, face_id, time.time()),
+        "INSERT INTO sightings (source, track_id, seconds, person_id, similarity, face_id, seen_at, thumbnail)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (source, track_id, seconds, found.person_id, found.similarity, face_id, time.time(), thumbnail),
     )
 
 
 def sightings(conn, limit: int = 100) -> list[dict]:
     return [dict(r) for r in conn.execute(
-        "SELECT s.*, COALESCE(p.name, 'Unknown') AS name, f.thumbnail FROM sightings s"
+        "SELECT s.*, COALESCE(p.name, 'Unknown') AS name, COALESCE(s.thumbnail, f.thumbnail) AS thumbnail"
+        " FROM sightings s"
         " LEFT JOIN people p ON p.id = s.person_id LEFT JOIN faces f ON f.id = s.face_id"
         " ORDER BY s.id DESC LIMIT ?", (limit,))]
 
