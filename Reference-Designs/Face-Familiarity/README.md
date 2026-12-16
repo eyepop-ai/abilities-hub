@@ -277,7 +277,7 @@ To watch a browser's webcam on the instance instead of EyePop's cloud, set
 
 | Setting | Where | Default | What it trades |
 |---|---|---|---|
-| `FAMILIARITY_THRESHOLD` | `.env` | `0.25` | Missed matches against false ones. On the docs' walk-by video, two people in changed clothes match their first visit at 0.61 and 0.30, and no two different people score above 0.16. Tune it on your own cameras |
+| `FAMILIARITY_THRESHOLD` | `.env` | `0.25` | How alike a face must be to a labeled person to get their name; see [below](#familiarity_threshold) |
 | `FACE_CONFIDENCE` | `pop.py` | `0.8` | Below it a face is often too small, blurred or turned to embed, or the back of a head |
 | `ENROLL_MIN_CONFIDENCE`, `ENROLL_MIN_WIDTH_PX` | `faces.py` | `0.9`, `80` | An enrolled face stands for a person from then on, so the bar is higher |
 | `MIN_TRACK_SECONDS` | `pop.py` | `2.0` | Shorter tracks are fragments, e.g. as a group comes through a door |
@@ -286,6 +286,30 @@ To watch a browser's webcam on the instance instead of EyePop's cloud, set
 | `--media-cache-seconds` | `instance stream start` | none | The same on premise: how long a camera's video is kept to read faces from |
 | `WATCH_MODE`, `INSTANCE_URL` | `.env` | `cloud`, `http://127.0.0.1:8080` | Where `/watch` streams, and the instance the receiver reads frames from |
 | `PERSON_DETECTOR` | `pop.py` | `eyepop.person.medium` | Step down to `.small` or `.nano` for more frames per second on a busy camera |
+
+### `FAMILIARITY_THRESHOLD`
+
+Every sighting shows a **similarity**, from 0 to 1: how alike face-ID finds the face to
+the closest face of a labeled person. 1 is the same picture; two photos of one person
+from different angles, in other light or a month apart score far lower. A sighting gets
+that person's name when its similarity is `FAMILIARITY_THRESHOLD` or more, and is
+**Unknown** below it.
+
+0.25 looks low, but face-ID scores are lower than they sound. On the docs' walk-by video,
+two people who came back in other clothes scored 0.61 and 0.30 against their first visit,
+while no two different people scored above 0.16. 0.25 sits between those two groups.
+
+* **Go higher** (0.30, 0.35) when a sighting carries the **wrong name**: a stranger is
+  named as someone in the library. That happens more as the library grows, with people
+  who look alike, or with small, blurred faces. A wrong name costs more than a missed one
+  when the name triggers something, such as letting someone in.
+* **Go lower** (0.20) only when **known people show as Unknown** and no wrong names
+  appear. Enrolling more faces of them, from other angles and days, is usually the better
+  fix: a face is compared with every enrolled face of a person, so more of them raise
+  the best score.
+
+To choose, look at the similarities in the sightings list for a day of your own camera:
+put the threshold between the scores of right names and the scores of wrong ones.
 
 Every vector in the library must come from the same face-ID model: vectors from two
 sizes are not comparable. Re-enroll if you change `FACE_ID`.
