@@ -8,8 +8,8 @@ media cache names its recording in each event (`media_id`), and the face's thumb
 is read from it at the selected frame's timestamp.
 
     # on one machine RECEIVER_IP is the eyepop Docker network's gateway (README, on-premise mode);
-    # the camera url is a placeholder
-    eyepop instance stream start door --url rtsp://192.168.1.20:554/stream1 --pop pop.json \\
+    # and CAMERA_URL the camera's RTSP url
+    eyepop instance stream start door --url "$CAMERA_URL" --pop pop.json \\
       --media-cache-seconds 3600 --output "webhook=http://$RECEIVER_IP:9099/eyepop,events=prediction.selected+stream.status_changed,header=Authorization:env:FF_WEBHOOK_AUTH"
 
 Started by server.py on WEBHOOK_PORT when WEBHOOK_TOKEN is set. It listens on every
