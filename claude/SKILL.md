@@ -483,7 +483,7 @@ For published example abilities built by EyePop, check the **Abilities Hub**: ht
 | `eyepop.vehicle.license-plate:latest` | License plate regions |
 | `eyepop.device:latest` | clock, laptop, mouse, remote, keyboard, cell phone |
 | `eyepop.sports:latest` | Frisbee, skis, snowboard, ball, kite, bat, glove, skateboard, surfboard, racket |
-| `eyepop.localize-objects:latest` | Prompt-driven object localization |
+| `eyepop.grounding-dino.detect:latest` | Any object you name in a prompt |
 
 ### Person analysis
 
@@ -519,8 +519,6 @@ For published example abilities built by EyePop, check the **Abilities Hub**: ht
 |---------|-------------|
 | `PARSeq:latest` | Text recognition model |
 | `EfficientSAM:latest` | Semantic segmentation |
-
-> `eyepop.image-contents:latest` is deprecated — use a registered custom VLM `describe` ability instead.
 
 ---
 
